@@ -549,7 +549,7 @@ module.exports = [
   // ═══════════════════════════════════════════════════════════
 
 {
-  command: ['video'],
+  command: ['video2'],
   aliases: ['ytv', 'ytmp4'],
   description: 'Download YouTube video (MP4)',
   category: 'downloads',
@@ -603,7 +603,7 @@ module.exports = [
   }
 },
   {
-    command: ['video2'],
+    command: ['video'],
     aliases: ['ytv2'],
     description: 'Download YouTube video via keithsite (alternate)',
     category: 'downloads',

@@ -139,7 +139,7 @@ try {
 } catch {
   version = (await fetchLatestBaileysVersion()).version;
 }
-  console.log(`using WA v${version.join(".")}, isLatest: ${isLatest}`);
+  console.log(`using WA v${version.join(".")}`);
   console.log(
     color(
       figlet.textSync("BLACK-MD", {

@@ -199,6 +199,9 @@ async function fallbackDownload(url, dir) {
         if (pick) { urls.push(pick); break; }
       } catch (_) {}
     }
+    // last-resort fallback: ytv.xcasper.space (streams the mp4 directly)
+    const ytId = (url.match(/(?:youtu\.be\/|[?&]v=|\/shorts\/|\/embed\/)([A-Za-z0-9_-]{11})/) || [])[1];
+    if (ytId) for (const q of ['quality=360', 'quality=720']) urls.push(`https://ytv.xcasper.space/api/download/${ytId}?format=mp4&${q}`);
   }
   for (const u of urls.filter(Boolean)) {
     try {

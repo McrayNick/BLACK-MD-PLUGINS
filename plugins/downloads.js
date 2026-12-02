@@ -39,6 +39,17 @@ async function getJson(url, timeout = 30000) {
   return res.data;
 }
 
+const XCASPER_YT_API = 'https://ytv.xcasper.space';
+
+async function searchYtFallback(query) {
+  try {
+    const d = await getJson(`${XCASPER_YT_API}/api/search?q=${encodeURIComponent(query)}&type=video`, 30000);
+    const video = Array.isArray(d?.results) ? d.results.find(x => x?.id) : null;
+    if (!d?.success || !video) return null;
+    return { ...video, videoId: video.id, url: `https://www.youtube.com/watch?v=${video.id}` };
+  } catch (_) { return null; }
+}
+
 // TikTok: returns { videoUrl, images[], title } or null
 async function fetchTikTok(link) {
   const enc = encodeURIComponent(link);
@@ -284,43 +295,6 @@ async function rapidApiLink(videoId) {
   throw new Error('rapidapi: still processing');
 }
 
-// ── ytv.xcasper.space: last-resort fallback (the file is streamed directly) ──
-const XCASPER_YTV = 'https://ytv.xcasper.space/api/download';
-function ytIdFrom(v) {
-  const s = String(v || '').trim();
-  return (s.match(/(?:youtu\.be\/|[?&]v=|\/shorts\/|\/embed\/)([A-Za-z0-9_-]{11})/) || [])[1] || (/^[A-Za-z0-9_-]{11}$/.test(s) ? s : null);
-}
-// kind: 'mp3' -> { buffer, mimetype, ext }   |   'mp4' -> { buffer, mimetype, ext }
-async function xcasperYtv(videoId, kind) {
-  if (!videoId) throw new Error('no video id');
-  const variants = kind === 'mp3'
-    ? ['format=mp3&bitrate=128', 'format=mp3&bitrate=320']
-    : ['format=mp4&quality=360', 'format=mp4&quality=720'];
-  const check = kind === 'mp3' ? checkAudio : checkVideo;
-  let lastErr;
-  for (const q of variants) {
-    try {
-      const fetchOnce = () => axios.get(`${XCASPER_YTV}/${videoId}?${q}`, {
-        responseType: 'arraybuffer', timeout: 150000, maxContentLength: 150 * 1024 * 1024,
-        headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36', Accept: '*/*' }
-      });
-      let res = await fetchOnce();
-      let buffer = Buffer.from(res.data);
-      let info;
-      try { info = check(buffer, res.headers?.['content-type']); }
-      catch (e) {
-        if (!e.small) throw e;
-        await wait(6000); // still converting: one more try
-        res = await fetchOnce();
-        buffer = Buffer.from(res.data);
-        info = check(buffer, res.headers?.['content-type']);
-      }
-      return { buffer, ...info };
-    } catch (e) { lastErr = e; }
-  }
-  throw lastErr || new Error('ytv.xcasper failed');
-}
-
 // Returns { buffer, mimetype, ext, title, source } or null (reasons in fetchYtAudio.lastErrors)
 async function fetchYtAudio(videoUrl, api) {
   const enc = encodeURIComponent(videoUrl);
@@ -345,10 +319,15 @@ async function fetchYtAudio(videoUrl, api) {
   if (api) add('api/audio', viaApi(`${api}/download/audio?url=${enc}`, 90000));
   add('xcasper', viaApi(`https://apis.xcasper.space/api/downloader/ytmp3?url=${enc}`, 90000));
   add('gifted', viaApi(`https://mcow.giftedtechnexus.workers.dev/api/yta?url=${enc}`));
+  if (videoId) add('ytv.xcasper.space', async () => {
+    const d = await getJson(`${XCASPER_YT_API}/api/download/${videoId}?format=mp3&bitrate=128&info=1`, 90000);
+    if (!d?.success || !d?.url) throw new Error('no audio link in reply');
+    return { url: d.url, title: d.title || d.filename?.replace(/\.mp3$/i, '') || null, headers: { Referer: `${XCASPER_YT_API}/` } };
+  });
 
-  const download = async (u) => axios.get(u, {
+  const download = async (u, extraHeaders = {}) => axios.get(u, {
     responseType: 'arraybuffer', timeout: 120000, maxContentLength: 100 * 1024 * 1024,
-    headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36', Accept: '*/*' }
+    headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36', Accept: '*/*', ...extraHeaders }
   });
 
   fetchYtAudio.lastErrors = [];
@@ -356,7 +335,7 @@ async function fetchYtAudio(videoUrl, api) {
     try {
       const got = await job();
       if (got.buffer) return { buffer: got.buffer, ...checkAudio(got.buffer, 'audio'), title: null, source: names[i] };
-      let res = await download(got.url);
+      let res = await download(got.url, got.headers);
       let buffer = Buffer.from(res.data);
       let kind;
       try { kind = checkAudio(buffer, res.headers?.['content-type']); }
@@ -364,7 +343,7 @@ async function fetchYtAudio(videoUrl, api) {
         if (!e.small) throw e;
         // maybe the server is still converting: wait and try the same link once more
         await wait(6000);
-        res = await download(got.url);
+        res = await download(got.url, got.headers);
         buffer = Buffer.from(res.data);
         kind = checkAudio(buffer, res.headers?.['content-type']);
       }
@@ -376,17 +355,7 @@ async function fetchYtAudio(videoUrl, api) {
       throw e;
     }
   });
-  try { return await Promise.any(attempts); } catch { /* all primary sources failed: try the last-resort fallback below */ }
-  if (videoId) {
-    try {
-      const alt = await xcasperYtv(videoId, 'mp3');
-      return { buffer: alt.buffer, mimetype: alt.mimetype, ext: alt.ext, title: null, source: 'ytv.xcasper' };
-    } catch (e) {
-      console.error(`[yta] ytv.xcasper failed: ${e?.response?.status ? `HTTP ${e.response.status}` : (e?.message || 'error')}`);
-      fetchYtAudio.lastErrors.push(`ytv.xcasper: ${String(e?.response?.status ? `HTTP ${e.response.status}` : (e?.message || 'error')).slice(0, 95)}`);
-    }
-  }
-  return null;
+  try { return await Promise.any(attempts); } catch { return null; }
 }
 
 // ─── YouTube video (multi-source, verified) ──────────────────────────────
@@ -439,11 +408,21 @@ async function fetchYtVideo(videoUrl, api) {
   if (api) add('api/mp4', viaApi(`${api}/download/mp4?url=${enc}`, 90000));
   add('gifted', viaApi(`https://mcow.giftedtechnexus.workers.dev/api/ytv?url=${enc}`, 60000));
   add('xcasper', viaApi(`https://apis.xcasper.space/api/downloader/ytmp4?url=${enc}`, 60000));
+  if (videoId) add('ytmp3', async () => {
+    const d = await ytmp3(videoId, 'mp4');
+    if (!d?.result_url) throw new Error('no video link in reply');
+    return { url: d.result_url, title: d.title || null };
+  });
+  if (videoId) add('ytv.xcasper.space', async () => {
+    const d = await getJson(`${XCASPER_YT_API}/api/download/${videoId}?format=mp4&quality=360&info=1`, 90000);
+    if (!d?.success || !d?.url) throw new Error('no video link in reply');
+    return { url: d.url, title: d.title || d.filename?.replace(/\.mp4$/i, '') || null, headers: { Referer: `${XCASPER_YT_API}/` } };
+  });
   if (videoId) add('yt-dlp', async () => ({ buffer: await runYtDlp(await ensureYtDlp(), `https://www.youtube.com/watch?v=${videoId}`, 'b[ext=mp4][height<=720]/b[ext=mp4]', 100) }));
 
-  const download = async (u) => axios.get(u, {
+  const download = async (u, extraHeaders = {}) => axios.get(u, {
     responseType: 'arraybuffer', timeout: 150000, maxContentLength: 150 * 1024 * 1024,
-    headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36', Accept: '*/*' }
+    headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36', Accept: '*/*', ...extraHeaders }
   });
 
   fetchYtVideo.lastErrors = [];
@@ -451,13 +430,13 @@ async function fetchYtVideo(videoUrl, api) {
     try {
       const got = await job();
       if (got.buffer) { checkVideo(got.buffer, 'video/mp4'); return { buffer: got.buffer, title: null, source: names[i] }; }
-      let res = await download(got.url);
+      let res = await download(got.url, got.headers);
       let buffer = Buffer.from(res.data);
       try { checkVideo(buffer, res.headers?.['content-type']); }
       catch (e) {
         if (!e.small) throw e;
         await wait(6000); // maybe still converting: one more try
-        res = await download(got.url);
+        res = await download(got.url, got.headers);
         buffer = Buffer.from(res.data);
         checkVideo(buffer, res.headers?.['content-type']);
       }
@@ -469,17 +448,7 @@ async function fetchYtVideo(videoUrl, api) {
       throw e;
     }
   });
-  try { return await Promise.any(attempts); } catch { /* all primary sources failed: try the last-resort fallback below */ }
-  if (videoId) {
-    try {
-      const alt = await xcasperYtv(videoId, 'mp4');
-      return { buffer: alt.buffer, title: null, source: 'ytv.xcasper' };
-    } catch (e) {
-      console.error(`[ytv] ytv.xcasper failed: ${e?.response?.status ? `HTTP ${e.response.status}` : (e?.message || 'error')}`);
-      fetchYtVideo.lastErrors.push(`ytv.xcasper: ${String(e?.response?.status ? `HTTP ${e.response.status}` : (e?.message || 'error')).slice(0, 95)}`);
-    }
-  }
-  return null;
+  try { return await Promise.any(attempts); } catch { return null; }
 }
 
 module.exports = [
@@ -530,13 +499,20 @@ module.exports = [
           const info = await yts({ videoId });
           videoTitle = info?.title || 'YouTube Audio';
         } else {
-          let search = await axios.get(`${api}/search/yts?query=${encodeURIComponent(text)}`);
-          let videos = search.data?.result;
+          let videos = [];
+          try {
+            const search = await axios.get(`${api}/search/yts?query=${encodeURIComponent(text)}`);
+            videos = search.data?.result;
+          } catch (_) {}
           if (!Array.isArray(videos) || videos.length === 0) {
-            return client.sendMessage(m.chat, { text: '❌ No results found.', edit: msg.key });
+            const fallback = await searchYtFallback(text);
+            if (!fallback) return client.sendMessage(m.chat, { text: '❌ No results found.', edit: msg.key });
+            videoUrl = fallback.url;
+            videoTitle = fallback.title;
+          } else {
+            videoUrl = videos[0].url;
+            videoTitle = videos[0].title;
           }
-          videoUrl = videos[0].url;
-          videoTitle = videos[0].title;
         }
 
         await client.sendMessage(m.chat, { text: `😍 Found: *${videoTitle}*`, edit: msg.key });
@@ -574,10 +550,11 @@ module.exports = [
           videoUrl = text;
           videoTitle = 'YouTube Audio';
         } else {
-          const search = await yts(text);
-          const video = search.videos[0];
+          let video;
+          try { video = (await yts(text)).videos?.[0]; } catch (_) {}
+          if (!video) video = await searchYtFallback(text);
           if (!video) return client.sendMessage(m.chat, { text: `❌ No results found for: *${text}*`, edit: msg.key });
-          videoUrl = video.url;
+          videoUrl = video.url || `https://www.youtube.com/watch?v=${video.videoId || video.id}`;
           videoTitle = video.title;
         }
 
@@ -623,52 +600,31 @@ module.exports = [
         videoId = ytMatch[1];
         videoTitle = 'YouTube Video';
       } else {
-        const search = await yts(text);
-        const video = search.videos[0];
+        let video;
+        try { video = (await yts(text)).videos?.[0]; } catch (_) {}
+        if (!video) video = await searchYtFallback(text);
         if (!video) return client.sendMessage(m.chat, { text: `❌ No results found for: *${text}*`, edit: msg.key });
-        videoId = video.videoId;
+        videoId = video.videoId || video.id;
         videoTitle = video.title;
       }
 
       await client.sendMessage(m.chat, { text: `😍 Found: *${videoTitle}*\n⏳ Downloading...`, edit: msg.key });
 
-      let buffer = null;
-      let finalTitle = videoTitle;
-      try {
-        const data = await ytmp3(videoId, 'mp4');
-        if (!data?.result_url) throw new Error('no download link');
-
-        finalTitle = data.title || videoTitle;
-        const downloadUrl = data.result_url;
-
-        await client.sendMessage(m.chat, { text: `✅ Downloading: *${finalTitle}*`, edit: msg.key });
-
-        const head = await global.axios.head(downloadUrl, { timeout: 15000 }).catch(() => null);
-        const size = head?.headers?.['content-length'];
-        if (size && parseInt(size) > 150 * 1024 * 1024) {
-          return client.sendMessage(m.chat, { text: '❌ Video too large (>150MB). Try a shorter video.', edit: msg.key });
-        }
-
-        const dlRes = await global.axios.get(downloadUrl, { responseType: 'arraybuffer', timeout: 120000 });
-        buffer = Buffer.from(dlRes.data);
-      } catch (primaryErr) {
-        console.error('[video2] primary source failed:', primaryErr?.message);
-        buffer = null;
+      const data = await fetchYtVideo(`https://www.youtube.com/watch?v=${videoId}`);
+      if (!data?.buffer) {
+        const why = (fetchYtVideo.lastErrors || []).join('\n');
+        return client.sendMessage(m.chat, { text: '❌ Download failed. Try a different video.' + (why ? `\n\n🔎 Sources tried:\n${why}` : ''), edit: msg.key });
       }
 
-      // Fallback: ytv.xcasper.space
-      if (!buffer) {
-        try {
-          await client.sendMessage(m.chat, { text: `🔁 Trying backup source for *${finalTitle}*...`, edit: msg.key });
-          const alt = await xcasperYtv(videoId, 'mp4');
-          buffer = alt.buffer;
-        } catch (altErr) {
-          console.error('[video2] ytv.xcasper failed:', altErr?.message);
-          return client.sendMessage(m.chat, { text: '❌ Download failed. Try a different video.', edit: msg.key });
-        }
-      }
-
+      const finalTitle = data.title || videoTitle;
       const fileName = finalTitle.replace(/[\/\\:*?"<>|]/g, '').trim() + '.mp4';
+
+      await client.sendMessage(m.chat, { text: `✅ Downloading: *${finalTitle}*`, edit: msg.key });
+
+      const buffer = data.buffer;
+      if (buffer.length > 150 * 1024 * 1024) {
+        return client.sendMessage(m.chat, { text: '❌ Video too large (>150MB). Try a shorter video.', edit: msg.key });
+      }
 
       await client.sendMessage(m.chat, { video: buffer, mimetype: 'video/mp4', fileName, caption: `🎬 *${finalTitle}*` }, { quoted: m });
       await client.sendMessage(m.chat, { text: `✅ Successfully downloaded! *${finalTitle}*`, edit: msg.key });
@@ -696,47 +652,33 @@ module.exports = [
           const info = await yts({ videoId });
           videoTitle = info?.title || 'YouTube Video';
         } else {
-          let search = await axios.get(`${api}/search/yts?query=${encodeURIComponent(text)}`);
-          let videos = search.data?.result;
-          if (!Array.isArray(videos) || videos.length === 0) return m.reply('❌ No results found.');
-          videoUrl = videos[0].url;
-          videoTitle = videos[0].title;
+          let videos = [];
+          try {
+            const search = await axios.get(`${api}/search/yts?query=${encodeURIComponent(text)}`);
+            videos = search.data?.result;
+          } catch (_) {}
+          if (!Array.isArray(videos) || videos.length === 0) {
+            const fallback = await searchYtFallback(text);
+            if (!fallback) return m.reply('❌ No results found.');
+            videoUrl = fallback.url;
+            videoTitle = fallback.title;
+          } else {
+            videoUrl = videos[0].url;
+            videoTitle = videos[0].title;
+          }
         }
 
         await client.sendMessage(m.chat, { text: `😍 Found: *${videoTitle}*`, edit: msg.key });
         await client.sendMessage(m.chat, { text: `✅ Downloading: *${videoTitle}*`, edit: msg.key });
 
-        let buffer = null;
-        try {
-          let download = await axios.get(`${api}/download/mp4?url=${encodeURIComponent(videoUrl)}`);
-          let downloadUrl = download.data?.result;
-          if (!downloadUrl) throw new Error('Failed to get video');
-
-          let head = await axios.head(downloadUrl).catch(() => null);
-          if (!head || !head.headers['content-type']?.includes('video')) throw new Error('Invalid video format from API');
-
-          let response = await axios.get(downloadUrl, { responseType: 'arraybuffer' });
-          let size = response.headers['content-length'];
-          if (size && size > 150 * 1024 * 1024) return m.reply('❌ Video too large. Try another one.');
-
-          buffer = Buffer.from(response.data);
-        } catch (primaryErr) {
-          console.error('[video] primary source failed:', primaryErr?.message);
-          buffer = null;
+        const download = await fetchYtVideo(videoUrl, api);
+        if (!download?.buffer) {
+          const why = (fetchYtVideo.lastErrors || []).join('\n');
+          return client.sendMessage(m.chat, { text: '❌ Failed to get video.' + (why ? `\n\n🔎 Sources tried:\n${why}` : ''), edit: msg.key });
         }
-
-        // Fallback: ytv.xcasper.space
-        if (!buffer) {
-          try {
-            await client.sendMessage(m.chat, { text: `🔁 Trying backup source for *${videoTitle}*...`, edit: msg.key });
-            const alt = await xcasperYtv(ytIdFrom(videoUrl), 'mp4');
-            buffer = alt.buffer;
-          } catch (altErr) {
-            console.error('[video] ytv.xcasper failed:', altErr?.message);
-            return client.sendMessage(m.chat, { text: '❌ Failed to get video.', edit: msg.key });
-          }
-        }
-
+        let buffer = download.buffer;
+        if (buffer.length > 150 * 1024 * 1024) return m.reply('❌ Video too large. Try another one.');
+        videoTitle = download.title || videoTitle;
         let fileName = `${videoTitle}.mp4`.replace(/[^\w\s.-]/gi, '');
 
         await client.sendMessage(m.chat, { video: buffer, mimetype: 'video/mp4', fileName, caption: `🎬 ${videoTitle}` }, { quoted: m });
@@ -773,15 +715,16 @@ module.exports = [
           } catch (_) {}
         }
 
-        const results = await yts(query);
-        const video = results.videos[0];
+        let video;
+        try { video = (await yts(query)).videos?.[0]; } catch (_) {}
+        if (!video) video = await searchYtFallback(query);
         if (!video) return client.sendMessage(m.chat, { text: `❌ No results found for: *${displayTitle}*`, edit: msg.key });
 
         const safeTitle = (displayTitle || video.title).replace(/[\/\\:*?"<>|]/g, '').trim();
         const fileName = safeTitle + '.mp3';
-        const videoUrl = `https://www.youtube.com/watch?v=${video.videoId}`;
+        const videoUrl = video.url || `https://www.youtube.com/watch?v=${video.videoId || video.id}`;
 
-        await client.sendMessage(m.chat, { text: `😍 Found: *${video.title}*\n⏱️ ${video.timestamp} | 🎤 ${video.author.name}`, edit: msg.key });
+        await client.sendMessage(m.chat, { text: `😍 Found: *${video.title}*\n⏱️ ${video.timestamp || '—'} | 🎤 ${video.author?.name || video.channel || 'YouTube'}`, edit: msg.key });
         await client.sendMessage(m.chat, { text: `⬇️ Downloading: *${video.title}*...`, edit: msg.key });
 
         const song = await fetchYtAudio(videoUrl, api);
@@ -839,13 +782,18 @@ module.exports = [
 
         let infoMsg = await client.sendMessage(m.chat, { text: txt }, { quoted: m });
 
-        let search = await axios.get(`${api}/search/yts?query=${encodeURIComponent(title + ' ' + artistNames)}`);
-        let videos = search.data?.result;
+        let videos = [];
+        try {
+          const search = await axios.get(`${api}/search/yts?query=${encodeURIComponent(title + ' ' + artistNames)}`);
+          videos = search.data?.result;
+        } catch (_) {}
         if (!Array.isArray(videos) || videos.length === 0) {
-          return client.sendMessage(m.chat, { text: txt.replace('⬇️ Downloading...', '❌ No YouTube match found.'), edit: infoMsg.key });
+          const fallback = await searchYtFallback(`${title} ${artistNames}`);
+          if (!fallback) return client.sendMessage(m.chat, { text: txt.replace('⬇️ Downloading...', '❌ No YouTube match found.'), edit: infoMsg.key });
+          videos = [fallback];
         }
 
-        let videoUrl = videos[0].url;
+        let videoUrl = videos[0].url || `https://www.youtube.com/watch?v=${videos[0].videoId || videos[0].id}`;
         let videoTitle = videos[0].title;
         const song = await fetchYtAudio(videoUrl, api);
         if (!song) {
@@ -960,7 +908,7 @@ module.exports = [
   } catch {}
   return m.reply(`📭 *@${username}* has no active stories right now.`);
   }
-      
+
       const stories = data.BK9?.stories;
       if (!Array.isArray(stories) || stories.length === 0) return m.reply(`❌ No active stories found for *@${username}*.`);
 
@@ -993,7 +941,7 @@ module.exports = [
     }
   }
 },
-  
+
   {
     command: ['tikdl'],
     aliases: ['tiktok', 'tt'],
@@ -1031,7 +979,7 @@ module.exports = [
       }
     }
   },
-  
+
 {
   command: ['twitter'],
   aliases: ['xdl'],
@@ -1208,7 +1156,7 @@ module.exports = [
   // ═══════════════════════════════════════════════════════════
   // OTHER DOWNLOADS
   // ═══════════════════════════════════════════════════════════
-  
+
   {
     command: ['lyrics'],
     description: 'Get song lyrics',
@@ -1251,18 +1199,18 @@ module.exports = [
         `✍Writer     : ${fids.data.Writer}\n` +
         `👨Actors     : ${fids.data.Actors}\n` +
         `📃Plot       : ${fids.data.Plot}\n` +
-        `🌐Language   : ${fids.data.Language}\n` +
-        `🌍Country    : ${fids.data.Country}\n` +
-        `🎖️Awards     : ${fids.data.Awards}\n` +
-        `📦BoxOffice  : ${fids.data.BoxOffice}\n` +
-        `🏙️Production : ${fids.data.Production}\n` +
-        `🌟imdbRating : ${fids.data.imdbRating}\n` +
-        `❎imdbVotes  : ${fids.data.imdbVotes}`;
+        `🌐Language    : ${fids.data.Language}\n` +
+        `🌍Country     : ${fids.data.Country}\n` +
+        `🎖️Awards      : ${fids.data.Awards}\n` +
+        `📦BoxOffice   : ${fids.data.BoxOffice}\n` +
+        `🏙️Production  : ${fids.data.Production}\n` +
+        `🌟imdbRating  : ${fids.data.imdbRating}\n` +
+        `❎imdbVotes   : ${fids.data.imdbVotes}`;
       client.sendMessage(from, { image: { url: fids.data.Poster }, caption: imdbt }, { quoted: m });
     }
   },
 
-  
+
 {
     command: ['apk'],
     aliases: ['app'],

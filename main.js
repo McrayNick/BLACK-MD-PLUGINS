@@ -249,8 +249,22 @@ setInterval(() => {
       if (isStatus) {
         try {
           const liveSettings = await fetchSettings();
-          const participantToUse = mek.key.participantPn || mek.key.participant;
+                    const toPn = (jid) => {
+            if (!jid || !String(jid).endsWith('@s.whatsapp.net')) return null;
+            const digits = String(jid).split('@')[0].split(':')[0].replace(/\D/g, '');
+            return digits ? digits + '@s.whatsapp.net' : null;
+          };
+          const rawParticipant = mek.key.participant;
+          let participantToUse = toPn(mek.key.participantPn) || toPn(mek.key.remoteJidAlt) || toPn(mek.key.participantAlt) || toPn(mek.key.senderPn) || toPn(rawParticipant);
+          if (!participantToUse && rawParticipant && String(rawParticipant).endsWith('@lid')) {
+            try {
+              const mapped = await client.signalRepository.lidMapping.getPNForLID(rawParticipant);
+              participantToUse = toPn(mapped) || toPn(String(mapped || '').includes('@') ? mapped : mapped + '@s.whatsapp.net');
+            } catch (_) {}
+          }
+          if (!participantToUse) participantToUse = rawParticipant;
           if (!participantToUse) return;
+          if (process.env.STATUS_DEBUG) console.log('[autoview]', { participant: rawParticipant, participantPn: mek.key.participantPn, remoteJidAlt: mek.key.remoteJidAlt, used: participantToUse });
 
           const botJid = jidNormalizedUser(client.user.id);
           const baseKey = {

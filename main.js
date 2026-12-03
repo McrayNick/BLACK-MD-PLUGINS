@@ -213,7 +213,17 @@ setInterval(() => {
       const Texxt = `✅ 𝗖𝗼𝗻𝗻𝗲𝗰𝘁𝗲𝗱 » »【BLACK MD】\n` +
                     `👥 𝗠𝗼𝗱𝗲 »» ${mode}\n` +
                     `👤 𝗣𝗿𝗲𝗳𝗶𝘅 »» ${prefix}`;
-      client.sendMessage(client.user.id, { text: Texxt });
+            setTimeout(async () => {
+        const targets = [client.user.id, client.user.lid].filter(Boolean).map((jid) => jidNormalizedUser(jid));
+        for (const jid of targets) {
+          try {
+            await client.sendMessage(jid, { text: Texxt });
+            return;
+          } catch (err) {
+            console.log('Start message to ' + jid + ' failed: ' + err.message);
+          }
+        }
+      }, 5000);
     }
   });
   

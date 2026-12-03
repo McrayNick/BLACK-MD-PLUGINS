@@ -213,8 +213,8 @@ setInterval(() => {
       const Texxt = `✅ 𝗖𝗼𝗻𝗻𝗲𝗰𝘁𝗲𝗱 » »【BLACK MD】\n` +
                     `👥 𝗠𝗼𝗱𝗲 »» ${mode}\n` +
                     `👤 𝗣𝗿𝗲𝗳𝗶𝘅 »» ${prefix}`;
-            setTimeout(async () => {
-        const targets = [client.user.id, client.user.lid].filter(Boolean).map((jid) => jidNormalizedUser(jid));
+      setTimeout(async () => {
+        const targets = [client.user.lid, client.user.id].filter(Boolean).map((jid) => jidNormalizedUser(jid));
         for (const jid of targets) {
           try {
             await client.sendMessage(jid, { text: Texxt });
@@ -259,7 +259,7 @@ setInterval(() => {
       if (isStatus) {
         try {
           const liveSettings = await fetchSettings();
-                    const toPn = (jid) => {
+          const toPn = (jid) => {
             if (!jid || !String(jid).endsWith('@s.whatsapp.net')) return null;
             const digits = String(jid).split('@')[0].split(':')[0].replace(/\D/g, '');
             return digits ? digits + '@s.whatsapp.net' : null;
@@ -284,8 +284,15 @@ setInterval(() => {
             participant: participantToUse,
           };
 
+          const posters = [...new Set([participantToUse, rawParticipant].filter(Boolean))];
+          const myJids = [client.user.id, client.user.lid].filter(Boolean).map((jid) => jidNormalizedUser(jid));
+
           if (liveSettings.autoview === "on") {
-            await client.readMessages([baseKey]);
+            try {
+              await client.readMessages(posters.map((who) => ({ ...baseKey, participant: who })));
+            } catch (err) {
+              console.log('[autoview] readMessages failed: ' + err.message);
+            }
           }
 
           if (liveSettings.autolike === "on") {
@@ -294,7 +301,7 @@ setInterval(() => {
             await client.sendMessage(
               mek.key.remoteJid,
               { react: { key: baseKey, text: randomEmoji } },
-              { statusJidList: [participantToUse, botJid] }
+              { statusJidList: [...posters, ...myJids] }
             );
           }
         } catch (error) {

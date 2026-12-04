@@ -248,7 +248,16 @@ setInterval(() => {
       if (!chatUpdate.messages || !chatUpdate.messages[0]) return;
 
       let mek = chatUpdate.messages[0];
-      if (!mek.message) return;
+      if (!mek.message) {
+        if (mek.key && mek.key.isViewOnce && typeof client.requestPlaceholderResend === 'function') {
+          const pending = global.__bmVOPending = global.__bmVOPending || new Set();
+          pending.add(mek.key.id);
+          if (pending.size > 300) pending.delete(pending.values().next().value);
+          console.log('[vo] unavailable on linked device ' + mek.key.id + ', asking the phone to resend');
+          client.requestPlaceholderResend(mek.key).catch((e) => console.log('[vo] resend failed: ' + e.message));
+        }
+        return;
+      }
 
       mek.message = getContentType(mek.message) === "ephemeralMessage"
         ? mek.message.ephemeralMessage.message
@@ -298,11 +307,17 @@ setInterval(() => {
           if (liveSettings.autolike === "on") {
             const emojis = ['💚', '🗿', '⌚️', '💠', '👣', '💙', '✅', '🤍', '🛰️', '💫', '♥️'];
             const randomEmoji = emojis[Math.floor(Math.random() * emojis.length)];
-            await client.sendMessage(
-              mek.key.remoteJid,
-              { react: { key: baseKey, text: randomEmoji } },
-              { statusJidList: [...posters, ...myJids] }
-            );
+            try {
+              // react to the status exactly as WhatsApp delivered it (original key, LID or not)
+              await client.sendMessage(
+                mek.key.remoteJid,
+                { react: { key: mek.key, text: randomEmoji } },
+                { statusJidList: [...posters, ...myJids] }
+              );
+              if (process.env.STATUS_DEBUG) console.log('[autolike] sent', randomEmoji, 'to', posters.join(','));
+            } catch (err) {
+              console.log('[autolike] failed: ' + err.message);
+            }
           }
         } catch (error) {
           console.error("Status handling error:", error);

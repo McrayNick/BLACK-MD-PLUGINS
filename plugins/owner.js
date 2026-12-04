@@ -589,22 +589,10 @@ module.exports = [
 
       if (!target) return reply('❌ Tag someone, reply to their message, or provide a number.\nUsage: .block @user / .block 2547xxxxxxxx');
 
-      const isLid = target.includes('@lid') || (!target.includes('@s.whatsapp.net') && /^\d{12,}@/.test(target));
-      if (isLid && m.isGroup) {
-        try {
-          const meta = await client.groupMetadata(m.chat);
-          const tNum = target.split('@')[0].split(':')[0];
-          let found = meta.participants.find(p => p.lid && p.lid.split(':')[0].split('@')[0] === tNum);
-          if (!found) found = meta.participants.find(p => p.id && p.id.split(':')[0].split('@')[0] === tNum);
-          if (found) {
-            if (found.pn) target = found.pn + '@s.whatsapp.net';
-            else if (found.id && !found.id.includes('@lid')) target = standardizeJid(found.id);
-          }
-        } catch (e) {}
-      }
-
-      target = standardizeJid(target);
-      if (!target || target.includes('@lid')) return reply('❌ Could not resolve that user\'s real JID. Try typing their number directly.\nExample: .block 2547xxxxxxxx');
+      const identity = require('../lib/identity');
+      const meta = m.isGroup ? await client.groupMetadata(m.chat).catch(() => null) : null;
+      target = await identity.toPn(client, target, meta);
+      if (!target) return reply('❌ I could not find that user\'s phone number. Use the number instead: .block 2547xxxxxxxx');
 
       // ──────────────────────────────────────────────────────
       const botJid = jidNormalizedUser(client.user.id);
@@ -640,22 +628,10 @@ module.exports = [
 
       if (!target) return reply('❌ Tag someone, reply to their message, or provide a number.\nUsage: .unblock @user / .unblock 2547xxxxxxxx');
       
-      const isLid = target.includes('@lid') || (!target.includes('@s.whatsapp.net') && /^\d{12,}@/.test(target));
-      if (isLid && m.isGroup) {
-        try {
-          const meta = await client.groupMetadata(m.chat);
-          const tNum = target.split('@')[0].split(':')[0];
-          let found = meta.participants.find(p => p.lid && p.lid.split(':')[0].split('@')[0] === tNum);
-          if (!found) found = meta.participants.find(p => p.id && p.id.split(':')[0].split('@')[0] === tNum);
-          if (found) {
-            if (found.pn) target = found.pn + '@s.whatsapp.net';
-            else if (found.id && !found.id.includes('@lid')) target = standardizeJid(found.id);
-          }
-        } catch (e) {}
-      }
-
-      target = standardizeJid(target);
-      if (!target || target.includes('@lid')) return reply('❌ Could not resolve that user\'s real JID. Try typing their number directly.\nExample: .unblock 2547xxxxxxxx');
+      const identity = require('../lib/identity');
+      const meta = m.isGroup ? await client.groupMetadata(m.chat).catch(() => null) : null;
+      target = await identity.toPn(client, target, meta);
+      if (!target) return reply('❌ I could not find that user\'s phone number. Use the number instead: .unblock 2547xxxxxxxx');
 
       try {
         await client.updateBlockStatus(target, 'unblock');
@@ -924,29 +900,10 @@ await client.sendMessage(m.chat, {
 
       if (!target) return reply('❌ Tag someone, reply to their message, or provide a number.\nUsage: .addsudo @user / .addsudo 2547xxxxxxxx');
 
-      const isLid = target.includes('@lid') || (!target.includes('@s.whatsapp.net') && /^\d{12,}@/.test(target));
-      if (isLid && m.isGroup) {
-        try {
-          const meta = await client.groupMetadata(m.chat);
-          const tNum = target.split('@')[0].split(':')[0];
-          let found = null;
-
-          found = meta.participants.find(p => p.lid && p.lid.split(':')[0].split('@')[0] === tNum);
-          
-          if (!found) found = meta.participants.find(p => p.id && p.id.split(':')[0].split('@')[0] === tNum);
-
-          if (found) {
-            if (found.pn) {
-              target = found.pn + '@s.whatsapp.net';
-            } else if (found.id && !found.id.includes('@lid')) {
-              target = standardizeJid(found.id);
-            }
-          }
-        } catch (e) {}
-      }
-
-      target = standardizeJid(target);
-      if (!target) return reply('❌ Could not resolve that user\'s JID.');
+      const identity = require('../lib/identity');
+      const meta = m.isGroup ? await client.groupMetadata(m.chat).catch(() => null) : null;
+      target = await identity.toPn(client, target, meta);
+      if (!target) return reply('❌ I could not find that user\'s phone number. Use the number instead: .addsudo 2547xxxxxxxx');
 
       const done = await addSudo(target);
       const display = target.split('@')[0];
@@ -982,28 +939,10 @@ await client.sendMessage(m.chat, {
 
       if (!target) return reply('❌ Tag someone, reply to their message, or provide a number.\nUsage: .removesudo @user / .removesudo 2547xxxxxxxx');
 
-      const isLid = target.includes('@lid') || (!target.includes('@s.whatsapp.net') && /^\d{12,}@/.test(target));
-      if (isLid && m.isGroup) {
-        try {
-          const meta = await client.groupMetadata(m.chat);
-          const tNum = target.split('@')[0].split(':')[0];
-          let found = null;
-
-          found = meta.participants.find(p => p.lid && p.lid.split(':')[0].split('@')[0] === tNum);
-          if (!found) found = meta.participants.find(p => p.id && p.id.split(':')[0].split('@')[0] === tNum);
-
-          if (found) {
-            if (found.pn) {
-              target = found.pn + '@s.whatsapp.net';
-            } else if (found.id && !found.id.includes('@lid')) {
-              target = standardizeJid(found.id);
-            }
-          }
-        } catch (e) {}
-      }
-
-      target = standardizeJid(target);
-      if (!target) return reply('❌ Could not resolve that user\'s JID.');
+      const identity = require('../lib/identity');
+      const meta = m.isGroup ? await client.groupMetadata(m.chat).catch(() => null) : null;
+      target = await identity.toPn(client, target, meta);
+      if (!target) return reply('❌ I could not find that user\'s phone number. Use the number instead: .removesudo 2547xxxxxxxx');
 
       const done = await removeSudo(target);
       const display = target.split('@')[0];

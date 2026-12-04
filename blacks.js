@@ -13,6 +13,7 @@ const fetchSettings = require('./database/fetchSettings');
 const { antiDeleteHandler } = require('./lib/antidelete');
 const { botname, author, packname, mycode, admin, botAdmin, dev, group, bad, owner, NotOwner } = require('./set.js');
 const { smsg, sleep, generateProfilePicture, fetchJson, getBuffer, } = require('./lib/ravenfunc');
+const identity = require('./lib/identity');
 
 // ─── Load Plugin System ───────────────────────────────────────────────────────
 const handler = require('./lib/handler');
@@ -94,6 +95,10 @@ module.exports = raven = async (client, m, chatUpdate, store) => {
 
     async function resolveLid(jid, client, store) {
       if (!jid) return jid;
+      if (String(jid).includes('@')) {
+        const mapped = await identity.toPn(client, jid, null);
+        if (mapped) return mapped;
+      }
       const isLid = jid.includes('@lid') || /^\d{10,}\.0$/.test(jid);
       if (!isLid) return jid;
       const lidKey = jid.includes('@lid') ? jid : jid + '@lid';
@@ -152,47 +157,45 @@ module.exports = raven = async (client, m, chatUpdate, store) => {
     // ── Parse message ────────────────────────────────────────────────────────
     const mek = chatUpdate.messages[0];
 
-    const sendr = mek.key.fromMe
-      ? (client.user.id.split(':')[0] + '@s.whatsapp.net' || client.user.id)
-      : (() => {
-          const pn = mek.key.participantPn || mek.key.senderPn;
-          if (pn) {
-            const clean = String(pn).replace(/\D/g, '');
-            if (clean) return clean + '@s.whatsapp.net';
-          }
-          return mek.key.participant || mek.key.remoteJid;
-        })();
-    
+    const keyNative = mek.key.fromMe ? jidNormalizedUser(client.user.id) : (mek.key.participant || mek.key.remoteJid);
+    const keyAlt = mek.key.fromMe ? '' : (mek.key.participantAlt || mek.key.remoteJidAlt || mek.key.participantPn || mek.key.senderPn || '');
+
     const command = body.slice(prefix.length).trim().split(/ +/).shift().toLowerCase();
     const args = body.slice(prefix.length).trim().split(/ +/).slice(1);
     const pushname = m.pushName || 'No Name';
     const botNumber = jidNormalizedUser(client.user.id);
-    const itsMe = m.sender == botNumber;
     let text = (q = args.join(' '));
     const arg = budy.trim().substring(budy.indexOf(' ') + 1);
     m.isBaileys = m.id.startsWith('BAE5') && m.id.length === 16;
     const from = m.chat;
     const reply = m.reply;
-    const sender = sendr;
 
   // Track message activity
-if (m.isGroup && sender) global.trackMessage(from, sender);
+
     
-  // ── Owner check ──────────────────────────────────────────────────────────
-    const botLid = getBotLid(client);
-    const superUser = [botLid, standardizeJid(botNumber), ...owner.map(num => `${num}@s.whatsapp.net`)]
-      .map(jid => standardizeJid(jid)).filter(Boolean);
-    const superUserSet = new Set(superUser);
-    const finalSuperUsers = Array.from(superUserSet);
-    let senderForOwner = await resolveLid(sender, client, store);
-    senderForOwner = standardizeJid(senderForOwner);
-    
+    // ── Identity (phone-number and LID forms) ─────────────────────────────────
+    const groupMetadata = m.isGroup ? await client.groupMetadata(m.chat).catch(() => {}) : '';
+    const groupName = m.isGroup && groupMetadata ? groupMetadata.subject : '';
+    const botForms = await identity.forms(client, client.user.id, groupMetadata, [client.user.lid]);
+    const senderForms = await identity.forms(client, keyNative, groupMetadata, [keyAlt]);
+    const senderNative = identity.clean(keyNative);
+    const senderPn = senderForms.find((f) => identity.kind(f) === 'pn') || '';
+    const sender = senderPn || senderNative;
+    const itsMe = !!mek.key.fromMe || identity.overlap(senderForms, botForms);
+
+    if (m.isGroup && sender) global.trackMessage(from, sender);
+
+    // ── Owner check ──────────────────────────────────────────────────────────
     const { getSudos } = require('./database/config');
-const sudoList = await getSudos();
-const isSudoUser = sudoList.map(j => j.toLowerCase()).includes(senderForOwner.toLowerCase());
-    
-const Owner = finalSuperUsers.includes(standardizeJid(senderForOwner)) || isSudoUser;
-    
+    const sudoList = await getSudos();
+    const ownerPns = owner.map((num) => `${String(num).replace(/\D/g, '')}@s.whatsapp.net`);
+    const trusted = new Set(botForms);
+    for (const jid of [...ownerPns, ...sudoList]) {
+      for (const form of await identity.forms(client, jid, groupMetadata)) trusted.add(form);
+    }
+    const finalSuperUsers = Array.from(trusted);
+    const Owner = itsMe || identity.overlap(senderForms, trusted);
+
     // ── Quoted message ───────────────────────────────────────────────────────
     const nicki = (m.quoted || m);
     const quoted = (nicki.mtype == 'buttonsMessage') ? nicki[Object.keys(nicki)[1]]
@@ -205,25 +208,13 @@ const Owner = finalSuperUsers.includes(standardizeJid(senderForOwner)) || isSudo
     const cmd = body.startsWith(prefix);
     const badwords = bad.split(',');
 
-    // ── Group metadata ───────────────────────────────────────────────────────
-    const groupMetadata = m.isGroup ? await client.groupMetadata(m.chat).catch(() => {}) : '';
-    const groupName = m.isGroup && groupMetadata ? groupMetadata.subject : '';
-    const participants = m.isGroup && groupMetadata
-      ? groupMetadata.participants.filter(p => p.pn).map(p => p.pn)
-      : [];
-    const groupAdmin = m.isGroup
-      ? groupMetadata.participants.filter(p => p.admin && p.pn).map(p => p.pn)
-      : [];
-    const isBotAdmin = m.isGroup ? groupAdmin.includes(botNumber) : false;
-    const groupSender = m.isGroup && groupMetadata
-      ? (() => {
-          const found = groupMetadata.participants.find(p =>
-            p.id === sender || jidNormalizedUser(p.id) === jidNormalizedUser(sender)
-          );
-          return found?.pn || sender;
-        })()
-      : sender;
-    const isAdmin = m.isGroup ? groupAdmin.includes(groupSender) : false;
+    // ── Group admin checks ───────────────────────────────────────────────────
+    const adminSets = identity.groupSets(groupMetadata);
+    const participants = m.isGroup && groupMetadata ? groupMetadata.participants.map((p) => p.id) : [];
+    const groupAdmin = m.isGroup && groupMetadata ? groupMetadata.participants.filter((p) => p.admin).map((p) => p.id) : [];
+    const isBotAdmin = m.isGroup ? identity.overlap(botForms, adminSets.admins) : false;
+    const isAdmin = m.isGroup ? identity.overlap(senderForms, adminSets.admins) : false;
+    const groupSender = m.isGroup && groupMetadata ? (identity.nativeId(groupMetadata, senderForms) || senderNative) : sender;
 
     const maindev = '254114283550';
     const timestamp = speed();
@@ -245,7 +236,7 @@ const Owner = finalSuperUsers.includes(standardizeJid(senderForOwner)) || isSudo
     }
 
     // ── Private mode ─────────────────────────────────────────────────────────
-    if (cmd && mode === 'private' && !itsMe && !Owner && m.sender !== maindev) return;
+    if (cmd && mode === 'private' && !itsMe && !Owner && !identity.overlap(senderForms, [maindev + '@s.whatsapp.net'])) return;
 
     // ── Auto-read ────────────────────────────────────────────────────────────
     if (autoread === 'on' && !m.isGroup) client.readMessages([m.key]);
@@ -272,7 +263,7 @@ const Owner = finalSuperUsers.includes(standardizeJid(senderForOwner)) || isSudo
 
     // ── Anti-bot ─────────────────────────────────────────────────────────────
     if (antibot === 'on' && mek.key.id.startsWith('BAE5') && mek.key.id.length === 16 && m.isGroup && !isAdmin && isBotAdmin) {
-      const kidts = sender;
+      const kidts = senderNative;
       client.sendMessage(m.chat, {
         text: `BLACK-MD antibot:\n\n@${kidts.split('@')[0]} has been identified as a bot. Removed to prevent unnecessary spam!`,
         contextInfo: { mentionedJid: [kidts] }
@@ -283,7 +274,7 @@ const Owner = finalSuperUsers.includes(standardizeJid(senderForOwner)) || isSudo
     // ── Anti-tag ─────────────────────────────────────────────────────────────
     if (antitag === 'on' && !Owner && isBotAdmin && !isAdmin && m.mentionedJid && m.mentionedJid.length > 10) {
       if (itsMe) return;
-      const cate = sender;
+      const cate = senderNative;
       await client.sendMessage(m.chat, { text: `@${cate.split('@')[0]}, Antitag is Active🔨`, contextInfo: { mentionedJid: [cate] } }, { quoted: m });
       await client.sendMessage(m.chat, { delete: { remoteJid: m.chat, fromMe: false, id: m.key.id, participant: cate } });
       await client.groupParticipantsUpdate(m.chat, [cate], 'remove');
@@ -293,19 +284,19 @@ const Owner = finalSuperUsers.includes(standardizeJid(senderForOwner)) || isSudo
     if (badword === 'on' && isBotAdmin && !isAdmin && body &&
       (new RegExp('\\b' + badwords.join('\\b|\\b') + '\\b')).test(body.toLowerCase())) {
       reply("Hey niggah.\n\nMy owner hates usage of bad words in my presence!");
-      client.groupParticipantsUpdate(from, [sender], 'remove');
+      client.groupParticipantsUpdate(from, [senderNative], 'remove');
     }
 
     // ── Anti-link ────────────────────────────────────────────────────────────
     if (antilink === 'on' && body.includes('chat.whatsapp.com') && !Owner && isBotAdmin && !isAdmin && m.isGroup) {
-      const kid = sender;
+      const kid = senderNative;
       client.sendMessage(m.chat, { delete: { remoteJid: m.chat, fromMe: false, id: m.key.id, participant: kid } })
         .then(() => client.groupParticipantsUpdate(m.chat, [kid], 'remove'));
       client.sendMessage(m.chat, { text: `𝗛𝗲𝘆 @${kid.split('@')[0]}👋\n\n𝗦𝗲𝗻𝗱𝗶𝗻𝗴 𝗚𝗿𝗼𝘂𝗽 𝗟𝗶𝗻𝗸𝘀 𝗶𝘀 𝗣𝗿𝗼𝗵𝗶𝗯𝗶𝘁𝗲𝗱!`, contextInfo: { mentionedJid: [kid] } }, { quoted: m });
     }
 
     if (antilinkall === 'on' && body.includes('https://') && !Owner && isBotAdmin && !isAdmin && m.isGroup) {
-      const ki = sender;
+      const ki = senderNative;
       client.sendMessage(m.chat, { delete: { remoteJid: m.chat, fromMe: false, id: m.key.id, participant: ki } })
         .then(() => client.groupParticipantsUpdate(m.chat, [ki], 'remove'));
       client.sendMessage(m.chat, { text: `𝗛𝗲𝘆 @${ki.split('@')[0]}👋\n\n𝗦𝗲𝗻𝗱𝗶𝗻𝗴 𝗟𝗶𝗻𝗸𝘀 𝗶𝘀 𝗣𝗿𝗼𝗵𝗶𝗯𝗶𝘁𝗲𝗱!`, contextInfo: { mentionedJid: [ki] } }, { quoted: m });
@@ -349,7 +340,7 @@ if (logText && m.chat !== 'status@broadcast') {
     
       const ctx = {        
         body, budy, msgR, args, text, q, arg,        
-        pushname, botNumber, itsMe, from, reply, sender,
+        pushname, botNumber, itsMe, from, reply, sender, senderNative, senderPn, senderForms, botForms,
         Owner, superUser: finalSuperUsers,        
         quoted, mime, qmsg, api, store,    
         command, prefix, menutype, cmd, mode,    
@@ -375,7 +366,7 @@ if (logText && m.chat !== 'status@broadcast') {
     if (!cmd && body && body.trim()) {
       const ctx = {
         body, budy, msgR, args, text, q, arg,
-        pushname, botNumber, itsMe, from, reply, sender,
+        pushname, botNumber, itsMe, from, reply, sender, senderNative, senderPn, senderForms, botForms,
         Owner, superUser: finalSuperUsers,
         quoted, mime, qmsg, api, store,
         command, prefix, menutype, cmd, mode,

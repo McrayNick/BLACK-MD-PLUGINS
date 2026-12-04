@@ -52,6 +52,22 @@ const VO_EMOJIS = new Set(['😂', '😍', '🌚', '🌝', '😊', '😉', '🙄
 const normEmoji = (s) => String(s || '').replace(/️/g, '').trim();
 const VO_CACHE = new Map();                                   // message id -> view-once content seen arriving
 const VO_DONE = global.__bmVODone = global.__bmVODone || new Set();   // trigger ids already handled (shared with .vv2)
+const VO_PENDING = global.__bmVOPending = global.__bmVOPending || new Set();   // view-once ids WhatsApp did not deliver to this device
+const pickViewOnce = (m) => {
+  const ci = m.msg && m.msg.contextInfo;
+  const hit = ci && VO_CACHE.get(ci.stanzaId);
+  return hit ? hit.message : ci && ci.quotedMessage;
+};
+const voPendingNote = (m) => {
+  const ci = m.msg && m.msg.contextInfo;
+  return ci && VO_PENDING.has(ci.stanzaId)
+    ? 'WhatsApp did not send this view-once to the bot, and your phone did not send it when asked, so it cannot be opened.'
+    : null;
+};
+const voError = (m, e) => voPendingNote(m)
+  || (/No valid media URL|directPath/i.test(e.message)
+    ? 'WhatsApp hides the media when a view-once is quoted, and the bot did not see this one arrive, so it cannot be opened.'
+    : e.message);
 const isViewOnceContent = (c) => {
   if (!c) return false;
   if (c.viewOnceMessage || c.viewOnceMessageV2 || c.viewOnceMessageV2Extension) return true;
@@ -88,6 +104,8 @@ async function voOnMessage(client, msg) {
   // remember every view-once that arrives, so we can still open it after it is viewed
   if (isViewOnceContent(content)) {
     VO_CACHE.set(msg.key.id, { message: content });
+    VO_PENDING.delete(msg.key.id);
+    if (process.env.VO_DEBUG) console.log('[vo] saved', msg.key.id);
     if (VO_CACHE.size > 300) VO_CACHE.delete(VO_CACHE.keys().next().value);
     return;
   }
@@ -115,7 +133,7 @@ async function voOnMessage(client, msg) {
   try {
     await sendViewOnce(client, quote, client.user.id, target, 'Retrieved by Blackie!');
   } catch (e) {
-    try { await client.sendMessage(client.user.id, { text: 'Could not retrieve it: ' + e.message }); } catch (_) {}
+    try { await client.sendMessage(client.user.id, { text: 'Could not retrieve it: ' + voError({ msg: {} }, e) }); } catch (_) {}
   }
 }
 function ensureVOHooks(client) {
@@ -596,13 +614,13 @@ module.exports = [
     category: 'media',
     handler: async (client, m) => {
       if (!m.quoted) return m.reply('Quote a viewonce message');
-      const quotedMessage = m.msg?.contextInfo?.quotedMessage;
-      if (!quotedMessage) return m.reply('Could not find the viewonce message.');
+      const quotedMessage = pickViewOnce(m);
+      if (!quotedMessage) return m.reply(voPendingNote(m) || 'Could not find the viewonce message.');
       try {
         const ok = await sendViewOnce(client, m, m.chat, quotedMessage, 'Retrieved by 𝐁𝐋𝐀𝐂𝐊-𝐌𝐃!');
-        if (!ok) return m.reply('That is not a view-once image, video or voice note.');
+        if (!ok) return m.reply(voPendingNote(m) || 'That is not a view-once image, video or voice note.');
       } catch (e) {
-        m.reply('Could not retrieve it: ' + e.message);
+        m.reply('Could not retrieve it: ' + voError(m, e));
       }
     }
   },
@@ -617,12 +635,12 @@ module.exports = [
       if (!m.quoted) return;
       if (!Owner) return;
       if (!markDone(m.key?.id || m.id)) return;   // already opened by the emoji listener
-      const quotedMessage = m.msg?.contextInfo?.quotedMessage;
-      if (!quotedMessage) return client.sendMessage(client.user.id, { text: 'Could not find the viewonce message.' });
+      const quotedMessage = pickViewOnce(m);
+      if (!quotedMessage) return client.sendMessage(client.user.id, { text: voPendingNote(m) || 'Could not find the viewonce message.' });
       try {
         await sendViewOnce(client, m, client.user.id, quotedMessage, 'Retrieved by Blackie!');
       } catch (e) {
-        await client.sendMessage(client.user.id, { text: 'Could not retrieve it: ' + e.message });
+        await client.sendMessage(client.user.id, { text: 'Could not retrieve it: ' + voError(m, e) });
       }
     }
   },

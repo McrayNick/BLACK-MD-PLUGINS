@@ -157,6 +157,32 @@ async function igSaveIg(clean) {
   return items;
 }
 
+function igRun(cmd, args, timeout = 120000) {
+  return new Promise((resolve, reject) => {
+    const child = _spawn(cmd, args, { stdio: ['ignore', 'pipe', 'ignore'] });
+    let out = '';
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`${cmd} timed out`)); }, timeout);
+    child.stdout.on('data', d => { out += d; });
+    child.on('error', e => { clearTimeout(timer); reject(e); });
+    child.on('close', code => { clearTimeout(timer); code === 0 ? resolve(out.trim()) : reject(new Error(`${cmd} exit ${code}`)); });
+  });
+}
+
+async function igNormalize(file) {
+  const out = file.replace(/\.[^.]+$/, '') + '_wa.mp4';
+  try {
+    const vcodec = await igRun('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,pix_fmt', '-of', 'csv=p=0', file], 30000);
+    const acodec = await igRun('ffprobe', ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=codec_name', '-of', 'csv=p=0', file], 30000).catch(() => '');
+    const v = /^h264,yuv420p/i.test(vcodec) ? ['-c:v', 'copy'] : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-pix_fmt', 'yuv420p'];
+    const au = !acodec ? ['-an'] : /^aac/i.test(acodec) ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '128k'];
+    await igRun('ffmpeg', ['-y', '-v', 'error', '-i', file, ...v, ...au, '-movflags', '+faststart', out]);
+    const buf = _fs.readFileSync(out);
+    return buf.length > 1024 ? buf : _fs.readFileSync(file);
+  } catch {
+    return _fs.readFileSync(file);
+  }
+}
+
 async function igViaYtDlp(clean) {
   const bin = await ensureYtDlp();
   const base = ['--no-warnings', '--no-progress', '--playlist-items', '1-10', '--max-filesize', '95M', '--merge-output-format', 'mp4', '--user-agent', IG_UA];
@@ -181,11 +207,17 @@ async function igViaYtDlp(clean) {
   const dir = _fs.mkdtempSync(_path.join(_os.tmpdir(), 'igdl-'));
   try {
     let lastErr;
-    for (const fmt of ['b[ext=mp4][acodec!=none]/bv*[ext=mp4]+ba[ext=m4a]/b', 'bv*+ba/b', 'bv*']) {
+    for (const fmt of ['bv*[vcodec^=avc1]+ba/b[vcodec^=avc1]', 'b[acodec!=none]/bv*+ba/b', 'bv*']) {
       try {
         await run(fmt, dir);
         const files = _fs.readdirSync(dir).sort();
-        const items = files.map(f => ({ buffer: _fs.readFileSync(_path.join(dir, f)), isVideo: /\.(mp4|mov|webm|mkv)$/i.test(f) })).filter(x => x.buffer.length > 1024);
+        const items = [];
+        for (const f of files) {
+          const full = _path.join(dir, f);
+          const isVideo = /\.(mp4|mov|webm|mkv)$/i.test(f);
+          const buffer = isVideo ? await igNormalize(full) : _fs.readFileSync(full);
+          if (buffer.length > 1024) items.push({ buffer, isVideo });
+        }
         if (items.length) return items;
         lastErr = new Error('no media in yt-dlp output');
       } catch (e) {

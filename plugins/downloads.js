@@ -116,156 +116,10 @@ async function scrapeInstagramEmbed(clean) {
   const unescape = (s) => s.replace(/\\+u0026/g, '&').replace(/\\+\//g, '/').replace(/&amp;/g, '&');
   const vid = html.match(/video_url\\*"\s*:\s*\\*"(.+?)\\*"/);
   if (vid) return [{ url: unescape(vid[1]), isVideo: true }];
-  const tag = html.match(/<video[^>]+src="([^"]+)"/i);
-  if (tag) return [{ url: unescape(tag[1]), isVideo: true }];
   const img = html.match(/class="EmbeddedMediaImage"[^>]*src="([^"]+)"/);
   if (img) return [{ url: unescape(img[1]), isVideo: false }];
   throw new Error('nothing found in embed page');
 }
-
-function igAllUrls(node, key = '', out = [], depth = 0) {
-  if (node == null || depth > 9) return out;
-  if (typeof node === 'string') { if (/^https?:\/\//i.test(node)) out.push({ url: node, key }); return out; }
-  if (Array.isArray(node)) { node.forEach(n => igAllUrls(n, key, out, depth + 1)); return out; }
-  if (typeof node === 'object') for (const k of Object.keys(node)) igAllUrls(node[k], k, out, depth + 1);
-  return out;
-}
-const IG_NOT_MEDIA_KEY = /thumb|cover|preview|poster|avatar|profile|icon|logo|favicon|dp_|pic_url/i;
-
-const IG_UA = 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
-
-async function igSaveIg(clean) {
-  const body = new URLSearchParams({ q: clean, t: 'media', lang: 'en' }).toString();
-  const res = await axios.post('https://v3.saveig.app/api/ajaxSearch', body, {
-    timeout: 30000,
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-      'Origin': 'https://saveig.app', 'Referer': 'https://saveig.app/',
-      'X-Requested-With': 'XMLHttpRequest', 'User-Agent': IG_UA, 'Accept': '*/*'
-    }
-  });
-  const html = String(res.data?.data || '');
-  if (res.data?.status !== 'ok' || !html) throw new Error(`no data (${String(res.data?.msg || res.data?.status || 'empty').slice(0, 40)})`);
-  const items = [];
-  for (const mt of html.matchAll(/<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)) {
-    const href = mt[1].replace(/&amp;/g, '&');
-    const label = mt[2].replace(/<[^>]+>/g, ' ');
-    if (!/^https?:\/\//i.test(href) || !/download/i.test(label)) continue;
-    items.push({ url: href, isVideo: /video/i.test(label) || igLooksVideo(href) });
-  }
-  if (!items.length) throw new Error('no download links');
-  return items;
-}
-
-function igRun(cmd, args, timeout = 120000, wantErr = false) {
-  return new Promise((resolve, reject) => {
-    const child = _spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = ''; let err = '';
-    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`${_path.basename(cmd)} timed out`)); }, timeout);
-    child.stdout.on('data', d => { out += d; });
-    child.stderr.on('data', d => { err = (err + d).slice(-4000); });
-    child.on('error', e => { clearTimeout(timer); reject(e); });
-    child.on('close', code => {
-      clearTimeout(timer);
-      if (wantErr) return resolve(err);
-      code === 0 ? resolve(out.trim()) : reject(new Error(`${_path.basename(cmd)} exit ${code}: ${err.split('\n').filter(Boolean).pop() || ''}`.slice(0, 200)));
-    });
-  });
-}
-
-let igFfmpegBin;
-function igFfmpeg() {
-  if (igFfmpegBin !== undefined) return igFfmpegBin;
-  const tries = [
-    () => process.env.FFMPEG_PATH,
-    () => require('ffmpeg-static'),
-    () => 'ffmpeg',
-    () => '/usr/bin/ffmpeg',
-    () => '/usr/local/bin/ffmpeg'
-  ];
-  for (const t of tries) {
-    try {
-      const b = t();
-      if (!b) continue;
-      _execFileSync(b, ['-version'], { stdio: 'pipe', timeout: 15000 });
-      return (igFfmpegBin = b);
-    } catch {}
-  }
-  return (igFfmpegBin = null);
-}
-
-async function igNormalize(file) {
-  const ff = igFfmpeg();
-  if (!ff) { console.error('[ig] ffmpeg not found, sending the file as downloaded'); return _fs.readFileSync(file); }
-  const out = file.replace(/\.[^.]+$/, '') + '_wa.mp4';
-  try {
-    const info = await igRun(ff, ['-hide_banner', '-i', file], 30000, true);
-    const vOk = /Video: h264[^\n]*yuv420p/i.test(info);
-    const aOk = !/Audio:/i.test(info) || /Audio: aac/i.test(info);
-    const args = ['-y', '-v', 'error', '-i', file, '-map', '0:v:0', '-map', '0:a:0?'];
-    if (vOk && aOk) args.push('-c', 'copy');
-    else args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k');
-    args.push('-movflags', '+faststart', out);
-    await igRun(ff, args, 180000);
-    const buf = _fs.readFileSync(out);
-    if (buf.length > 1024) return buf;
-    throw new Error('empty output');
-  } catch (e) {
-    console.error(`[ig] convert failed: ${e.message}`);
-    return _fs.readFileSync(file);
-  }
-}
-
-async function igViaYtDlp(clean) {
-  const bin = await ensureYtDlp();
-  const base = ['--no-warnings', '--no-progress', '--playlist-items', '1-10', '--max-filesize', '95M', '--merge-output-format', 'mp4', '--user-agent', IG_UA];
-  const cookieFile = [_path.join(process.cwd(), 'ig_cookies.txt'), process.env.YTDLP_COOKIES, _path.join(process.cwd(), 'yt_cookies.txt')]
-    .filter(Boolean).find(f => { try { return _fs.statSync(f).size > 20; } catch { return false; } });
-  if (cookieFile) base.push('--cookies', cookieFile);
-  if (process.env.YTDLP_PROXY) base.push('--proxy', process.env.YTDLP_PROXY);
-  const ffBin = igFfmpeg();
-  if (ffBin && ffBin.includes('/')) base.push('--ffmpeg-location', ffBin);
-  const run = (fmt, dir) => new Promise((resolve, reject) => {
-    const child = _spawn(bin, [...base, '-f', fmt, '-o', _path.join(dir, '%(autonumber)s.%(ext)s'), clean], { stdio: ['ignore', 'ignore', 'pipe'] });
-    let err = '';
-    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('yt-dlp timed out')); }, 150000);
-    child.stderr.on('data', d => { err = (err + d).slice(-500); });
-    child.on('error', e => { clearTimeout(timer); reject(e); });
-    child.on('close', code => {
-      clearTimeout(timer);
-      if (code === 0) return resolve();
-      if (/cookie|log.?in|logged|empty media|rate.?limit|private/i.test(err)) return reject(Object.assign(new Error('needs Instagram cookies: send .igcookies'), { auth: true }));
-      const line = err.split('\n').map(x => x.trim()).filter(Boolean).pop() || `exit ${code}`;
-      reject(new Error(line.replace(/^ERROR:\s*(\[[^\]]+\]\s*)?/i, '').slice(0, 80)));
-    });
-  });
-  const dir = _fs.mkdtempSync(_path.join(_os.tmpdir(), 'igdl-'));
-  try {
-    let lastErr;
-    for (const fmt of ['bv*[vcodec^=avc1]+ba/b[vcodec^=avc1]', 'b[acodec!=none]/bv*+ba/b', 'bv*']) {
-      try {
-        await run(fmt, dir);
-        const files = _fs.readdirSync(dir).sort();
-        const items = [];
-        for (const f of files) {
-          const full = _path.join(dir, f);
-          const isVideo = /\.(mp4|mov|webm|mkv)$/i.test(f);
-          const buffer = isVideo ? await igNormalize(full) : _fs.readFileSync(full);
-          if (buffer.length > 1024) items.push({ buffer, isVideo });
-        }
-        if (items.length) return items;
-        lastErr = new Error('no media in yt-dlp output');
-      } catch (e) {
-        if (e.auth) throw e;
-        lastErr = e;
-      }
-    }
-    throw lastErr || new Error('yt-dlp failed');
-  } finally {
-    try { _fs.rmSync(dir, { recursive: true, force: true }); } catch {}
-  }
-}
-
 
 // Instagram: returns array of { url, isVideo } or []
 async function fetchInstagram(link, api) {
@@ -277,11 +131,7 @@ async function fetchInstagram(link, api) {
   const fromApi = (url, ok, timeout = 25000) => async () => {
     const d = await getJson(url, timeout);
     if (ok && !ok(d)) throw new Error('unsuccessful response');
-    const seenU = new Set();
-    const urls = igAllUrls(d)
-      .filter(x => !/^https?:\/\/(www\.)?instagram\.com\//i.test(x.url) && !IG_NOT_MEDIA_KEY.test(x.key))
-      .filter(x => !seenU.has(x.url) && seenU.add(x.url))
-      .map(x => x.url);
+    const urls = [...new Set(collectMedia(d))].filter(u => !/^https?:\/\/(www\.)?instagram\.com\//i.test(u));
     if (!urls.length) {
       let peek = ''; try { peek = JSON.stringify(d).replace(/https?:\/\/\S+?(?=["\\])/g, 'URL').slice(0, 70); } catch {}
       throw new Error(`no media in response ${peek}`);
@@ -310,19 +160,15 @@ async function fetchInstagram(link, api) {
 
   add('bk9-1', fromApi(`https://api.bk9.dev/download/instagram?url=${enc}`, d => d?.status && d.BK9));
   add('bk9-2', fromApi(`https://api.bk9.dev/download/instagram2?url=${enc}`, d => d?.status && d.BK9));
-  add('xcasper', fromApi(`https://apis.xcasper.space/api/downloader/instagram?url=${enc}`, null, 40000));
-  add('ryzumi', fromApi(`https://api.ryzumi.vip/api/downloader/igdl?url=${enc}`, null, 40000));
-  add('saveig', () => igSaveIg(clean));
   add('embed', () => scrapeInstagramEmbed(clean));
 
   // Run all at once; first one that returns real media wins
   fetchInstagram.lastErrors = [];
-  const accept = (items) => {
-    if (isReel && !items.some(x => x.isVideo)) throw new Error('only a thumbnail returned for a reel');
-    return items;
-  };
   const attempts = providers.map((p, i) => p()
-    .then(accept)
+    .then(items => {
+      if (isReel && !items.some(x => x.isVideo)) throw new Error('only a thumbnail returned for a reel');
+      return items;
+    })
     .catch(e => {
       const why = e?.response?.status ? `HTTP ${e.response.status}` : (e?.code || e?.message || 'error');
       console.error(`[ig] ${names[i]} failed: ${why}`);
@@ -330,21 +176,12 @@ async function fetchInstagram(link, api) {
       throw e;
     }));
 
-  let items = null;
-  try { items = await Promise.any(attempts); } catch { items = null; }
-
-  if (!items) {
-    try { items = accept(await igViaYtDlp(clean)); }
-    catch (e) {
-      console.error(`[ig] yt-dlp failed: ${e?.message}`);
-      fetchInstagram.lastErrors.push(`yt-dlp: ${String(e?.message || 'error').slice(0, 70)}`);
-      return [];
-    }
-  }
+  let items;
+  try { items = await Promise.any(attempts); } catch { return []; }
 
   // Remove duplicates; reels/IGTV are a single video
   const seen = new Set();
-  items = items.filter(x => { if (!x.url) return true; const k = igMediaKey(x.url); if (seen.has(k)) return false; seen.add(k); return true; });
+  items = items.filter(x => { const k = igMediaKey(x.url); if (seen.has(k)) return false; seen.add(k); return true; });
   if (isReel) return [items.find(x => x.isVideo)];
   return items;
 }
@@ -997,14 +834,14 @@ module.exports = [
       }
 
       const caption = '📸 *Instagram*\n_Downloaded by BLACK-MD_';
-      for (const { url, isVideo, buffer } of items.slice(0, 10)) {
+      for (const { url, isVideo } of items.slice(0, 10)) {
         const content = (src) => isVideo
           ? { video: src, mimetype: 'video/mp4', caption, gifPlayback: false }
           : { image: src, caption };
         try {
-          await client.sendMessage(m.chat, content(buffer || { url }), { quoted: m });
-        } catch (e) {
-          if (!url) throw e;
+          await client.sendMessage(m.chat, content({ url }), { quoted: m });
+        } catch (_) {
+          // Instagram CDN links often refuse WhatsApp's direct fetch: download it ourselves
           const dl = await axios.get(url, { responseType: 'arraybuffer', timeout: 90000, headers: { 'User-Agent': 'Mozilla/5.0' } });
           await client.sendMessage(m.chat, content(Buffer.from(dl.data)), { quoted: m });
         }
@@ -1016,42 +853,6 @@ module.exports = [
     }
   }
 },
-  {
-    command: ['igcookies'],
-    aliases: ['igcookie'],
-    description: 'Owner: save Instagram cookies for the .ig downloader',
-    category: 'owner',
-    handler: async (client, m, { Owner, NotOwner, text }) => {
-      if (!Owner) return m.reply(NotOwner);
-      const file = _path.join(process.cwd(), 'ig_cookies.txt');
-      const arg = String(text || '').trim();
-      if (/^(clear|delete|remove)$/i.test(arg)) {
-        try { _fs.unlinkSync(file); } catch {}
-        return m.reply('🗑️ Instagram cookies removed.');
-      }
-      let raw = arg;
-      if (!raw && m.quoted) {
-        try { raw = (await m.quoted.download()).toString('utf8'); } catch {}
-        if (!raw) raw = String(m.quoted.text || m.quoted.body || '');
-      }
-      raw = raw.trim();
-      if (!raw) return m.reply('🍪 Send your Instagram cookies:\n\n• reply to a cookies.txt file with *.igcookies*\n• or *.igcookies sessionid=...; csrftoken=...; ds_user_id=...*\n\nRemove them with *.igcookies clear*');
-      let out = raw;
-      if (!/\t/.test(raw)) {
-        const pairs = raw.split(/;\s*/).map(x => x.trim()).filter(x => /^[\w.-]+=/.test(x));
-        if (!pairs.some(x => /^sessionid=/i.test(x))) return m.reply('❌ No sessionid found in those cookies.');
-        const exp = Math.floor(Date.now() / 1000) + 31536000;
-        out = '# Netscape HTTP Cookie File\n' + pairs.map(x => {
-          const i = x.indexOf('=');
-          return `.instagram.com\tTRUE\t/\tTRUE\t${exp}\t${x.slice(0, i)}\t${x.slice(i + 1)}`;
-        }).join('\n') + '\n';
-      } else if (!/instagram\.com/i.test(raw) || !/sessionid/i.test(raw)) {
-        return m.reply('❌ That file has no Instagram sessionid. Export cookies while logged in to instagram.com.');
-      }
-      _fs.writeFileSync(file, out.endsWith('\n') ? out : out + '\n');
-      m.reply('✅ Instagram cookies saved. Try *.ig* with a reel link now.');
-    }
-  },
   {
     command: ['insta2'],
     aliases: ['igdl2', 'instagram2', 'ig2'],

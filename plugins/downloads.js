@@ -160,7 +160,7 @@ async function igSaveIg(clean) {
 async function igViaYtDlp(clean) {
   const bin = await ensureYtDlp();
   const args = ['-J', '--no-warnings', '--playlist-items', '1-10', '--user-agent', IG_UA];
-  const cookieFile = [process.env.YTDLP_COOKIES, _path.join(process.cwd(), 'yt_cookies.txt'), _path.join(process.cwd(), 'ig_cookies.txt')]
+  const cookieFile = [_path.join(process.cwd(), 'ig_cookies.txt'), process.env.YTDLP_COOKIES, _path.join(process.cwd(), 'yt_cookies.txt')]
     .filter(Boolean).find(f => { try { return _fs.statSync(f).size > 20; } catch { return false; } });
   if (cookieFile) args.push('--cookies', cookieFile);
   if (process.env.YTDLP_PROXY) args.push('--proxy', process.env.YTDLP_PROXY);
@@ -175,6 +175,7 @@ async function igViaYtDlp(clean) {
     child.on('close', code => {
       clearTimeout(timer);
       if (code === 0 && out) return resolve(out);
+      if (/cookie|log.?in|logged|empty media|rate.?limit|private/i.test(err)) return reject(new Error('needs Instagram cookies: send .igcookies'));
       const line = err.split('\n').map(x => x.trim()).filter(Boolean).pop() || `exit ${code}`;
       reject(new Error(line.replace(/^ERROR:\s*(\[[^\]]+\]\s*)?/i, '').slice(0, 80)));
     });
@@ -239,11 +240,7 @@ async function fetchInstagram(link, api) {
   add('bk9-1', fromApi(`https://api.bk9.dev/download/instagram?url=${enc}`, d => d?.status && d.BK9));
   add('bk9-2', fromApi(`https://api.bk9.dev/download/instagram2?url=${enc}`, d => d?.status && d.BK9));
   add('xcasper', fromApi(`https://apis.xcasper.space/api/downloader/instagram?url=${enc}`, null, 40000));
-  add('siputzx', fromApi(`https://api.siputzx.my.id/api/d/igdl?url=${enc}`, null, 40000));
-  add('vreden', fromApi(`https://api.vreden.my.id/api/igdownload?url=${enc}`, null, 40000));
   add('ryzumi', fromApi(`https://api.ryzumi.vip/api/downloader/igdl?url=${enc}`, null, 40000));
-  add('gifted', fromApi(`https://api.giftedtech.co.ke/api/download/instadl?apikey=gifted&url=${enc}`, null, 40000));
-  add('dreaded', fromApi(`https://api.dreaded.site/api/igdl?url=${enc}`, null, 40000));
   add('saveig', () => igSaveIg(clean));
   add('embed', () => scrapeInstagramEmbed(clean));
 
@@ -269,9 +266,7 @@ async function fetchInstagram(link, api) {
     try { items = accept(await igViaYtDlp(clean)); }
     catch (e) {
       console.error(`[ig] yt-dlp failed: ${e?.message}`);
-      fetchInstagram.lastErrors.push(/login|cookie|empty media|rate.?limit|private/i.test(e?.message || '')
-        ? 'yt-dlp: Instagram wants a login (add cookies: yt_cookies.txt)'
-        : `yt-dlp: ${String(e?.message || 'error').slice(0, 70)}`);
+      fetchInstagram.lastErrors.push(`yt-dlp: ${String(e?.message || 'error').slice(0, 70)}`);
       return [];
     }
   }
@@ -950,6 +945,42 @@ module.exports = [
     }
   }
 },
+  {
+    command: ['igcookies'],
+    aliases: ['igcookie'],
+    description: 'Owner: save Instagram cookies for the .ig downloader',
+    category: 'owner',
+    handler: async (client, m, { Owner, NotOwner, text }) => {
+      if (!Owner) return m.reply(NotOwner);
+      const file = _path.join(process.cwd(), 'ig_cookies.txt');
+      const arg = String(text || '').trim();
+      if (/^(clear|delete|remove)$/i.test(arg)) {
+        try { _fs.unlinkSync(file); } catch {}
+        return m.reply('🗑️ Instagram cookies removed.');
+      }
+      let raw = arg;
+      if (!raw && m.quoted) {
+        try { raw = (await m.quoted.download()).toString('utf8'); } catch {}
+        if (!raw) raw = String(m.quoted.text || m.quoted.body || '');
+      }
+      raw = raw.trim();
+      if (!raw) return m.reply('🍪 Send your Instagram cookies:\n\n• reply to a cookies.txt file with *.igcookies*\n• or *.igcookies sessionid=...; csrftoken=...; ds_user_id=...*\n\nRemove them with *.igcookies clear*');
+      let out = raw;
+      if (!/\t/.test(raw)) {
+        const pairs = raw.split(/;\s*/).map(x => x.trim()).filter(x => /^[\w.-]+=/.test(x));
+        if (!pairs.some(x => /^sessionid=/i.test(x))) return m.reply('❌ No sessionid found in those cookies.');
+        const exp = Math.floor(Date.now() / 1000) + 31536000;
+        out = '# Netscape HTTP Cookie File\n' + pairs.map(x => {
+          const i = x.indexOf('=');
+          return `.instagram.com\tTRUE\t/\tTRUE\t${exp}\t${x.slice(0, i)}\t${x.slice(i + 1)}`;
+        }).join('\n') + '\n';
+      } else if (!/instagram\.com/i.test(raw) || !/sessionid/i.test(raw)) {
+        return m.reply('❌ That file has no Instagram sessionid. Export cookies while logged in to instagram.com.');
+      }
+      _fs.writeFileSync(file, out.endsWith('\n') ? out : out + '\n');
+      m.reply('✅ Instagram cookies saved. Try *.ig* with a reel link now.');
+    }
+  },
   {
     command: ['insta2'],
     aliases: ['igdl2', 'instagram2', 'ig2'],

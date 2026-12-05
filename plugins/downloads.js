@@ -157,28 +157,61 @@ async function igSaveIg(clean) {
   return items;
 }
 
-function igRun(cmd, args, timeout = 120000) {
+function igRun(cmd, args, timeout = 120000, wantErr = false) {
   return new Promise((resolve, reject) => {
-    const child = _spawn(cmd, args, { stdio: ['ignore', 'pipe', 'ignore'] });
-    let out = '';
-    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`${cmd} timed out`)); }, timeout);
+    const child = _spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = ''; let err = '';
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`${_path.basename(cmd)} timed out`)); }, timeout);
     child.stdout.on('data', d => { out += d; });
+    child.stderr.on('data', d => { err = (err + d).slice(-4000); });
     child.on('error', e => { clearTimeout(timer); reject(e); });
-    child.on('close', code => { clearTimeout(timer); code === 0 ? resolve(out.trim()) : reject(new Error(`${cmd} exit ${code}`)); });
+    child.on('close', code => {
+      clearTimeout(timer);
+      if (wantErr) return resolve(err);
+      code === 0 ? resolve(out.trim()) : reject(new Error(`${_path.basename(cmd)} exit ${code}: ${err.split('\n').filter(Boolean).pop() || ''}`.slice(0, 200)));
+    });
   });
 }
 
+let igFfmpegBin;
+function igFfmpeg() {
+  if (igFfmpegBin !== undefined) return igFfmpegBin;
+  const tries = [
+    () => process.env.FFMPEG_PATH,
+    () => require('ffmpeg-static'),
+    () => 'ffmpeg',
+    () => '/usr/bin/ffmpeg',
+    () => '/usr/local/bin/ffmpeg'
+  ];
+  for (const t of tries) {
+    try {
+      const b = t();
+      if (!b) continue;
+      _execFileSync(b, ['-version'], { stdio: 'pipe', timeout: 15000 });
+      return (igFfmpegBin = b);
+    } catch {}
+  }
+  return (igFfmpegBin = null);
+}
+
 async function igNormalize(file) {
+  const ff = igFfmpeg();
+  if (!ff) { console.error('[ig] ffmpeg not found, sending the file as downloaded'); return _fs.readFileSync(file); }
   const out = file.replace(/\.[^.]+$/, '') + '_wa.mp4';
   try {
-    const vcodec = await igRun('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,pix_fmt', '-of', 'csv=p=0', file], 30000);
-    const acodec = await igRun('ffprobe', ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=codec_name', '-of', 'csv=p=0', file], 30000).catch(() => '');
-    const v = /^h264,yuv420p/i.test(vcodec) ? ['-c:v', 'copy'] : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-pix_fmt', 'yuv420p'];
-    const au = !acodec ? ['-an'] : /^aac/i.test(acodec) ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '128k'];
-    await igRun('ffmpeg', ['-y', '-v', 'error', '-i', file, ...v, ...au, '-movflags', '+faststart', out]);
+    const info = await igRun(ff, ['-hide_banner', '-i', file], 30000, true);
+    const vOk = /Video: h264[^\n]*yuv420p/i.test(info);
+    const aOk = !/Audio:/i.test(info) || /Audio: aac/i.test(info);
+    const args = ['-y', '-v', 'error', '-i', file, '-map', '0:v:0', '-map', '0:a:0?'];
+    if (vOk && aOk) args.push('-c', 'copy');
+    else args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k');
+    args.push('-movflags', '+faststart', out);
+    await igRun(ff, args, 180000);
     const buf = _fs.readFileSync(out);
-    return buf.length > 1024 ? buf : _fs.readFileSync(file);
-  } catch {
+    if (buf.length > 1024) return buf;
+    throw new Error('empty output');
+  } catch (e) {
+    console.error(`[ig] convert failed: ${e.message}`);
     return _fs.readFileSync(file);
   }
 }
@@ -190,6 +223,8 @@ async function igViaYtDlp(clean) {
     .filter(Boolean).find(f => { try { return _fs.statSync(f).size > 20; } catch { return false; } });
   if (cookieFile) base.push('--cookies', cookieFile);
   if (process.env.YTDLP_PROXY) base.push('--proxy', process.env.YTDLP_PROXY);
+  const ffBin = igFfmpeg();
+  if (ffBin && ffBin.includes('/')) base.push('--ffmpeg-location', ffBin);
   const run = (fmt, dir) => new Promise((resolve, reject) => {
     const child = _spawn(bin, [...base, '-f', fmt, '-o', _path.join(dir, '%(autonumber)s.%(ext)s'), clean], { stdio: ['ignore', 'ignore', 'pipe'] });
     let err = '';

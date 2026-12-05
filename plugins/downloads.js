@@ -116,9 +116,83 @@ async function scrapeInstagramEmbed(clean) {
   const unescape = (s) => s.replace(/\\+u0026/g, '&').replace(/\\+\//g, '/').replace(/&amp;/g, '&');
   const vid = html.match(/video_url\\*"\s*:\s*\\*"(.+?)\\*"/);
   if (vid) return [{ url: unescape(vid[1]), isVideo: true }];
+  const tag = html.match(/<video[^>]+src="([^"]+)"/i);
+  if (tag) return [{ url: unescape(tag[1]), isVideo: true }];
   const img = html.match(/class="EmbeddedMediaImage"[^>]*src="([^"]+)"/);
   if (img) return [{ url: unescape(img[1]), isVideo: false }];
   throw new Error('nothing found in embed page');
+}
+
+function igAllUrls(node, key = '', out = [], depth = 0) {
+  if (node == null || depth > 9) return out;
+  if (typeof node === 'string') { if (/^https?:\/\//i.test(node)) out.push({ url: node, key }); return out; }
+  if (Array.isArray(node)) { node.forEach(n => igAllUrls(n, key, out, depth + 1)); return out; }
+  if (typeof node === 'object') for (const k of Object.keys(node)) igAllUrls(node[k], k, out, depth + 1);
+  return out;
+}
+const IG_NOT_MEDIA_KEY = /thumb|cover|preview|poster|avatar|profile|icon|logo|favicon|dp_|pic_url/i;
+
+const IG_UA = 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
+
+async function igSaveIg(clean) {
+  const body = new URLSearchParams({ q: clean, t: 'media', lang: 'en' }).toString();
+  const res = await axios.post('https://v3.saveig.app/api/ajaxSearch', body, {
+    timeout: 30000,
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      'Origin': 'https://saveig.app', 'Referer': 'https://saveig.app/',
+      'X-Requested-With': 'XMLHttpRequest', 'User-Agent': IG_UA, 'Accept': '*/*'
+    }
+  });
+  const html = String(res.data?.data || '');
+  if (res.data?.status !== 'ok' || !html) throw new Error(`no data (${String(res.data?.msg || res.data?.status || 'empty').slice(0, 40)})`);
+  const items = [];
+  for (const mt of html.matchAll(/<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)) {
+    const href = mt[1].replace(/&amp;/g, '&');
+    const label = mt[2].replace(/<[^>]+>/g, ' ');
+    if (!/^https?:\/\//i.test(href) || !/download/i.test(label)) continue;
+    items.push({ url: href, isVideo: /video/i.test(label) || igLooksVideo(href) });
+  }
+  if (!items.length) throw new Error('no download links');
+  return items;
+}
+
+async function igViaYtDlp(clean) {
+  const bin = await ensureYtDlp();
+  const args = ['-J', '--no-warnings', '--playlist-items', '1-10', '--user-agent', IG_UA];
+  const cookieFile = [process.env.YTDLP_COOKIES, _path.join(process.cwd(), 'yt_cookies.txt'), _path.join(process.cwd(), 'ig_cookies.txt')]
+    .filter(Boolean).find(f => { try { return _fs.statSync(f).size > 20; } catch { return false; } });
+  if (cookieFile) args.push('--cookies', cookieFile);
+  if (process.env.YTDLP_PROXY) args.push('--proxy', process.env.YTDLP_PROXY);
+  args.push(clean);
+  const json = await new Promise((resolve, reject) => {
+    const child = _spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = ''; let err = '';
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('yt-dlp timed out')); }, 90000);
+    child.stdout.on('data', d => { if (out.length < 20e6) out += d; });
+    child.stderr.on('data', d => { err = (err + d).slice(-500); });
+    child.on('error', e => { clearTimeout(timer); reject(e); });
+    child.on('close', code => {
+      clearTimeout(timer);
+      if (code === 0 && out) return resolve(out);
+      const line = err.split('\n').map(x => x.trim()).filter(Boolean).pop() || `exit ${code}`;
+      reject(new Error(line.replace(/^ERROR:\s*(\[[^\]]+\]\s*)?/i, '').slice(0, 80)));
+    });
+  });
+  const info = JSON.parse(json);
+  const entries = Array.isArray(info.entries) && info.entries.length ? info.entries : [info];
+  const items = [];
+  for (const e of entries) {
+    if (!e) continue;
+    const vf = (e.formats || []).filter(f => f.url && f.vcodec && f.vcodec !== 'none');
+    const both = vf.filter(f => f.acodec && f.acodec !== 'none');
+    const pool = both.length ? both : vf;
+    pool.sort((a, b) => ((b.height || 0) - (a.height || 0)) || ((b.tbr || 0) - (a.tbr || 0)));
+    const url = pool[0]?.url || e.url;
+    if (url) items.push({ url, isVideo: pool.length > 0 || /video/.test(String(e.ext || '')) || igLooksVideo(url) });
+  }
+  if (!items.length) throw new Error('no media in yt-dlp output');
+  return items;
 }
 
 // Instagram: returns array of { url, isVideo } or []
@@ -131,7 +205,11 @@ async function fetchInstagram(link, api) {
   const fromApi = (url, ok, timeout = 25000) => async () => {
     const d = await getJson(url, timeout);
     if (ok && !ok(d)) throw new Error('unsuccessful response');
-    const urls = [...new Set(collectMedia(d))].filter(u => !/^https?:\/\/(www\.)?instagram\.com\//i.test(u));
+    const seenU = new Set();
+    const urls = igAllUrls(d)
+      .filter(x => !/^https?:\/\/(www\.)?instagram\.com\//i.test(x.url) && !IG_NOT_MEDIA_KEY.test(x.key))
+      .filter(x => !seenU.has(x.url) && seenU.add(x.url))
+      .map(x => x.url);
     if (!urls.length) {
       let peek = ''; try { peek = JSON.stringify(d).replace(/https?:\/\/\S+?(?=["\\])/g, 'URL').slice(0, 70); } catch {}
       throw new Error(`no media in response ${peek}`);
@@ -160,15 +238,23 @@ async function fetchInstagram(link, api) {
 
   add('bk9-1', fromApi(`https://api.bk9.dev/download/instagram?url=${enc}`, d => d?.status && d.BK9));
   add('bk9-2', fromApi(`https://api.bk9.dev/download/instagram2?url=${enc}`, d => d?.status && d.BK9));
+  add('xcasper', fromApi(`https://apis.xcasper.space/api/downloader/instagram?url=${enc}`, null, 40000));
+  add('siputzx', fromApi(`https://api.siputzx.my.id/api/d/igdl?url=${enc}`, null, 40000));
+  add('vreden', fromApi(`https://api.vreden.my.id/api/igdownload?url=${enc}`, null, 40000));
+  add('ryzumi', fromApi(`https://api.ryzumi.vip/api/downloader/igdl?url=${enc}`, null, 40000));
+  add('gifted', fromApi(`https://api.giftedtech.co.ke/api/download/instadl?apikey=gifted&url=${enc}`, null, 40000));
+  add('dreaded', fromApi(`https://api.dreaded.site/api/igdl?url=${enc}`, null, 40000));
+  add('saveig', () => igSaveIg(clean));
   add('embed', () => scrapeInstagramEmbed(clean));
 
   // Run all at once; first one that returns real media wins
   fetchInstagram.lastErrors = [];
+  const accept = (items) => {
+    if (isReel && !items.some(x => x.isVideo)) throw new Error('only a thumbnail returned for a reel');
+    return items;
+  };
   const attempts = providers.map((p, i) => p()
-    .then(items => {
-      if (isReel && !items.some(x => x.isVideo)) throw new Error('only a thumbnail returned for a reel');
-      return items;
-    })
+    .then(accept)
     .catch(e => {
       const why = e?.response?.status ? `HTTP ${e.response.status}` : (e?.code || e?.message || 'error');
       console.error(`[ig] ${names[i]} failed: ${why}`);
@@ -176,8 +262,19 @@ async function fetchInstagram(link, api) {
       throw e;
     }));
 
-  let items;
-  try { items = await Promise.any(attempts); } catch { return []; }
+  let items = null;
+  try { items = await Promise.any(attempts); } catch { items = null; }
+
+  if (!items) {
+    try { items = accept(await igViaYtDlp(clean)); }
+    catch (e) {
+      console.error(`[ig] yt-dlp failed: ${e?.message}`);
+      fetchInstagram.lastErrors.push(/login|cookie|empty media|rate.?limit|private/i.test(e?.message || '')
+        ? 'yt-dlp: Instagram wants a login (add cookies: yt_cookies.txt)'
+        : `yt-dlp: ${String(e?.message || 'error').slice(0, 70)}`);
+      return [];
+    }
+  }
 
   // Remove duplicates; reels/IGTV are a single video
   const seen = new Set();

@@ -264,6 +264,8 @@ setInterval(() => {
         : mek.message;
 
       const isStatus = mek.key.remoteJid === "status@broadcast";
+      const lagSec = Math.round(Date.now() / 1000 - Number(mek.messageTimestamp || 0));
+      if (lagSec > 5) console.log(`[lag] ${isStatus ? 'status' : 'msg'} arrived ${lagSec}s after it was sent`);
 
       if (isStatus) {
         try {

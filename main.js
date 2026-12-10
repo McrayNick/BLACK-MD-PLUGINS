@@ -306,19 +306,18 @@ setInterval(() => {
             }
           }
 
-          if (liveSettings.autolike === "on") {
-            const emojis = ['💚', '🗿', '⌚️', '💠', '👣', '💙', '✅', '🤍', '🛰️', '💫', '♥️'];
-            const randomEmoji = emojis[Math.floor(Math.random() * emojis.length)];
+          if (liveSettings.autolike === 'on' && mek.key.participant) {
             try {
-              // react to the status exactly as WhatsApp delivered it (original key, LID or not)
+              const emojis = ['💀', '😈', '😡', '😂', '☺️', '💯', '❤️', '👀', '🤌', '🤙', '🧚', '🔥', '🥶', '😎', '👑', '✨', '🤣', '😭', '🤯', '😍', '😘', '🥹', '🫶', '💖', '💕', '💜', '💙', '🖤', '🤍', '💚', '💛', '🧡', '💝', '💘', '💞', '💓', '💗', '💋', '🌹', '🦋', '🌟', '⭐', '⚡', '💥', '🚀', '🪐', '🌙', '☄️', '🗿', '👻', '☠️', '👿', '🤡', '👹', '👺', '🤪', '😜', '🤭', '😹', '🙈', '🥴', '😏', '🤓', '😵‍💫', '😋', '😮', '😱', '😉', '🙄', '😤', '🥳', '🤩', '🫠', '🫡', '🤔', '🧿', '🔱', '⚔️', '🏆', '💎', '🎯', '🎭', '🧨', '🦾', '🪄', '🌈', '🫀', '🫂', '🤝', '👏', '🙌', '🤟', '🤘', '✌️', '🤞', '🖕', '💪', '🧠', '🦅', '🐉', '🐍', '🦁', '🐺', '🐼', '🐸', '🐬', '🦄', '🍀', '🌺', '🌻', '🌊', '🍻', '🥂', '🎉', '🎊', '🎶', '🎵', '🔮', '💫', '☀️', '🌍', '🌌', '❄️', '⛄', '🧊', '💣', '🔪', '🛸', '👽', '🤖', '💻', '📸', '💰', '💸', '🤑', '🪙', '🔝', '✅', '❣️', '💟', '♾️'];
+              const emoji = emojis[Math.floor(Math.random() * emojis.length)];
               await client.sendMessage(
-                mek.key.remoteJid,
-                { react: { key: mek.key, text: randomEmoji } },
-                { statusJidList: [...posters, ...myJids] }
+                'status@broadcast',
+                { react: { text: emoji, key: mek.key } },
+                { statusJidList: [mek.key.participant] }
               );
-              if (process.env.STATUS_DEBUG) console.log('[autolike] sent', randomEmoji, 'to', posters.join(','));
-            } catch (err) {
-              console.log('[autolike] failed: ' + err.message);
+              if (process.env.STATUS_DEBUG) console.log('[autolike] sent', emoji, 'to', mek.key.participant);
+            } catch (error) {
+              console.log('Status like failed:', error.message || error);
             }
           }
         } catch (error) {

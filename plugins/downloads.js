@@ -225,8 +225,7 @@ async function igEnsureFfmpeg() {
   }
 }
 
-const igDebugLog = [];
-const igNote = (t) => { console.error(`[ig] ${t}`); igDebugLog.push(t); };
+const igNote = (t) => console.error(`[ig] ${t}`);
 
 async function igNormalize(file) {
   const ff = await igEnsureFfmpeg();
@@ -1027,7 +1026,6 @@ module.exports = [
       await client.sendMessage(m.chat, { react: { text: '📥', key: m.key } });
 
       const link = text.trim().split(/\s+/).find(w => /instagram\.com/i.test(w)) || text.trim();
-      igDebugLog.length = 0;
       const items = await fetchInstagram(link, api);
       if (!items.length) {
         const why = (fetchInstagram.lastErrors || []).join('\n');
@@ -1048,7 +1046,6 @@ module.exports = [
         }
       }
 
-      if (igDebugLog.length) { await m.reply(`🛠 Debug\n${igDebugLog.join('\n')}`); igDebugLog.length = 0; }
     } catch (err) {
       console.error('[ig] send failed:', err.message);
       m.reply('❌ Error downloading Instagram media.');

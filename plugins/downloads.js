@@ -614,27 +614,6 @@ async function fetchYtVideo(videoUrl, api) {
   try { return await Promise.any(attempts); } catch { return null; }
 }
 
-const igCollectUrls = (node, out = [], depth = 0) => {
-  if (node == null || depth > 9) return out;
-  if (typeof node === 'string') { if (/^https?:\/\//i.test(node)) out.push(node); return out; }
-  if (Array.isArray(node)) { node.forEach(n => igCollectUrls(n, out, depth + 1)); return out; }
-  if (typeof node === 'object') Object.values(node).forEach(n => igCollectUrls(n, out, depth + 1));
-  return out;
-};
-const igLooksLikeVideo = (u) => /\.(mp4|mov|webm)(\?|$)|video|\/v\/t\d|bytestart/i.test(u);
-const igSendMedia = async (client, m, type, url) => {
-  const caption = '📸 Instagram\nDownloaded by BLACK-MD';
-  const content = (src) => type === 'video'
-    ? { video: src, mimetype: 'video/mp4', caption }
-    : { image: src, caption };
-  try {
-    await client.sendMessage(m.chat, content({ url }), { quoted: m });
-  } catch (e) {
-    const dl = await axios.get(url, { responseType: 'arraybuffer', timeout: 90000, headers: { 'User-Agent': 'Mozilla/5.0' } });
-    await client.sendMessage(m.chat, content(Buffer.from(dl.data)), { quoted: m });
-  }
-};
-
 module.exports = [
 
   // ═══════════════════════════════════════════════════════════
@@ -999,74 +978,44 @@ module.exports = [
   // ═══════════════════════════════════════════════════════════
 
   {
-    command: ['insta'],
-    aliases: ['igdl', 'instagram', 'ig'],
-    description: 'Download Instagram photo/video/reel',
-    category: 'downloads',
-    handler: async (client, m, { text, api }) => {
-      const link = ((text || '').trim().split(/\s+/).find((word) => /instagram\.com/i.test(word)) || '').trim();
-      if (!link) return m.reply('Provide an Instagram link.\nExample: .ig https://www.instagram.com/p/xxxxx');
-      try {
-        let clean = link;
-        try {
-          const parsed = new URL(link);
-          clean = `${parsed.origin}${parsed.pathname}`.replace(/\/?$/, '/');
-        } catch (error) { }
-        const isReel = /\/(reel|reels|tv)\//i.test(clean);
+  command: ['insta'],
+  aliases: ['igdl', 'instagram', 'ig'],
+  description: 'Download Instagram photo/video/reel',
+  category: 'downloads',
+  handler: async (client, m, { text, api }) => {
+    if (!text) return m.reply('📌 Provide an Instagram link.\nExample: .ig https://www.instagram.com/p/xxxxx');
+    if (!text.includes('instagram.com')) return m.reply('❌ That is not a valid Instagram link.');
+    try {
+      await m.reply('⏳ Please wait, fetching your media...');
+      await client.sendMessage(m.chat, { react: { text: '📥', key: m.key } });
 
-        const keithGet = async (path, url, ok, timeout) => {
-          const d = await getJson(`${api}${path}?url=${encodeURIComponent(url)}`, timeout);
-          if (ok && !ok(d)) throw new Error('unsuccessful reply');
-          return d;
-        };
-        const collectUrls = (d) => igCollectUrls(d);
-        const looksLikeVideo = igLooksLikeVideo;
-
-        const fromKeith = (path) => async () => {
-          const data = await keithGet(path, clean, (d) => collectUrls(d).some((u) => !/instagram\.com\//i.test(u)), 100000);
-          return collectUrls(data).filter((u) => !/^https?:\/\/(www\.)?instagram\.com\//i.test(u));
-        };
-        const fromBk9 = (endpoint) => async () => {
-          const response = await axios.get(`https://api.bk9.dev/download/${endpoint}?url=${encodeURIComponent(clean)}`, { timeout: 40000 });
-          if (!response.data || !response.data.status || !response.data.BK9) throw new Error('unsuccessful reply');
-          return collectUrls(response.data.BK9);
-        };
-
-        const attempts = [fromKeith('/download/instagramdl'), fromKeith('/download/instadl'), fromBk9('instagram'), fromBk9('instagram2')]
-          .map((run) => run().then((urls) => {
-            if (urls.length === 0) throw new Error('no media');
-            const items = [...new Set(urls)].map((url) => ({ url, isVideo: looksLikeVideo(url) }));
-            if (isReel && !items.some((item) => item.isVideo)) throw new Error('only a thumbnail was returned for a reel');
-            return items;
-          }));
-
-        let items;
-        try {
-          items = await Promise.any(attempts);
-        } catch (error) {
-          console.error('[IG] every source failed:', (error.errors || []).map((e) => e.message).join('; '));
-          return m.reply('Failed to fetch the Instagram media. Make sure the post is public and the link is correct, then try again in a minute.');
-        }
-
-        const seen = new Set();
-        items = items.filter((item) => {
-          let key = item.url;
-          try { key = new URL(item.url).pathname; } catch (error) { }
-          if (seen.has(key)) return false;
-          seen.add(key);
-          return true;
-        });
-        if (isReel) items = [items.find((item) => item.isVideo)];
-
-        for (const item of items.slice(0, 10)) {
-          await igSendMedia(client, m, item.isVideo ? 'video' : 'image', item.url);
-        }
-      } catch (error) {
-        console.error('[IG] Error:', error.message || error);
-        m.reply('Error downloading the Instagram media.');
+      const link = text.trim().split(/\s+/).find(w => /instagram\.com/i.test(w)) || text.trim();
+      const items = await fetchInstagram(link, api);
+      if (!items.length) {
+        const why = (fetchInstagram.lastErrors || []).join('\n');
+        return m.reply('❌ Failed to fetch Instagram media. Make sure the post is public and the link is correct, then try again in a minute.' + (why ? `\n\n🔎 Sources tried:\n${why}` : ''));
       }
+
+      const caption = '📸 *Instagram*\n_Downloaded by BLACK-MD_';
+      for (const { url, isVideo, buffer } of items.slice(0, 10)) {
+        const content = (src) => isVideo
+          ? { video: src, mimetype: 'video/mp4', caption, gifPlayback: false }
+          : { image: src, caption };
+        try {
+          await client.sendMessage(m.chat, content(buffer || { url }), { quoted: m });
+        } catch (e) {
+          if (!url) throw e;
+          const dl = await axios.get(url, { responseType: 'arraybuffer', timeout: 90000, headers: { 'User-Agent': 'Mozilla/5.0' } });
+          await client.sendMessage(m.chat, content(Buffer.from(dl.data)), { quoted: m });
+        }
+      }
+
+    } catch (err) {
+      console.error('[ig] send failed:', err.message);
+      m.reply('❌ Error downloading Instagram media.');
     }
-  },
+  }
+},
   {
     command: ['igcookies'],
     aliases: ['igcookie'],

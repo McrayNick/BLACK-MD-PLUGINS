@@ -194,13 +194,16 @@ function igFfmpeg() {
   return (igFfmpegBin = null);
 }
 
+const igDebugLog = [];
+const igNote = (t) => { console.error(`[ig] ${t}`); igDebugLog.push(t); };
+
 async function igNormalize(file) {
   const ff = igFfmpeg();
-  if (!ff) { console.error('[ig] ffmpeg not found, sending the file as downloaded'); return _fs.readFileSync(file); }
+  if (!ff) { igNote('ffmpeg NOT FOUND - sent the raw file'); return _fs.readFileSync(file); }
   const out = file.replace(/\.[^.]+$/, '') + '_wa.mp4';
   try {
     const before = await igRun(ff, ['-hide_banner', '-i', file], 30000, true);
-    console.error(`[ig] source: ${(before.match(/Video:[^\n]*/) || ['no video stream'])[0].slice(0, 110)} | ${(before.match(/Audio:[^\n]*/) || ['no audio'])[0].slice(0, 60)}`);
+    igNote(`ffmpeg: ${_path.basename(String(ff))}\nsource: ${(before.match(/Video:[^\n]*/) || ['no video stream'])[0].slice(0, 90)}\n${(before.match(/Audio:[^\n]*/) || ['no audio'])[0].slice(0, 50)}\nsize: ${_fs.statSync(file).size} bytes`);
     await igRun(ff, [
       '-y', '-v', 'error', '-i', file, '-map', '0:v:0', '-map', '0:a:0?',
       '-vf', "scale='min(720,iw)':-2",
@@ -211,10 +214,10 @@ async function igNormalize(file) {
     const buf = _fs.readFileSync(out);
     if (buf.length < 1024) throw new Error('empty output');
     const after = await igRun(ff, ['-hide_banner', '-i', out], 30000, true);
-    console.error(`[ig] converted: ${(after.match(/Video:[^\n]*/) || ['no video stream'])[0].slice(0, 110)} | ${buf.length} bytes`);
+    igNote(`converted: ${(after.match(/Video:[^\n]*/) || ['no video stream'])[0].slice(0, 90)}\nsize: ${buf.length} bytes`);
     return buf;
   } catch (e) {
-    console.error(`[ig] convert failed: ${e.message}`);
+    igNote(`convert FAILED: ${String(e.message).slice(0, 160)} - sent the raw file`);
     return _fs.readFileSync(file);
   }
 }
@@ -993,6 +996,7 @@ module.exports = [
       await client.sendMessage(m.chat, { react: { text: '📥', key: m.key } });
 
       const link = text.trim().split(/\s+/).find(w => /instagram\.com/i.test(w)) || text.trim();
+      igDebugLog.length = 0;
       const items = await fetchInstagram(link, api);
       if (!items.length) {
         const why = (fetchInstagram.lastErrors || []).join('\n');
@@ -1013,6 +1017,7 @@ module.exports = [
         }
       }
 
+      if (igDebugLog.length) { await m.reply(`🛠 Debug\n${igDebugLog.join('\n')}`); igDebugLog.length = 0; }
     } catch (err) {
       console.error('[ig] send failed:', err.message);
       m.reply('❌ Error downloading Instagram media.');

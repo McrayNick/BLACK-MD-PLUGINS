@@ -234,10 +234,12 @@ async function igNormalize(file) {
   try {
     const before = await igRun(ff, ['-hide_banner', '-i', file], 30000, true);
     igNote(`ffmpeg: ${_path.basename(String(ff))}\nsource: ${(before.match(/Video:[^\n]*/) || ['no video stream'])[0].slice(0, 90)}\n${(before.match(/Audio:[^\n]*/) || ['no audio'])[0].slice(0, 50)}\nsize: ${_fs.statSync(file).size} bytes`);
+    const srcFps = parseFloat((before.match(/([\d.]+) fps/) || [])[1]) || 0;
     await igRun(ff, [
       '-y', '-v', 'error', '-i', file, '-map', '0:v:0', '-map', '0:a:0?',
       '-vf', "scale='min(720,iw)':-2",
-      '-c:v', 'libx264', '-profile:v', 'main', '-level', '4.0', '-preset', 'veryfast', '-crf', '27', '-pix_fmt', 'yuv420p',
+      ...(srcFps > 30.5 ? ['-r', '30'] : []),
+      '-c:v', 'libx264', '-profile:v', 'main', '-level', '4.0', '-preset', 'veryfast', '-crf', '28', '-pix_fmt', 'yuv420p', '-threads', '0',
       '-c:a', 'aac', '-b:a', '128k', '-ar', '44100',
       '-movflags', '+faststart', out
     ], 240000);

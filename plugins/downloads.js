@@ -7,6 +7,7 @@ const yts = require('yt-search');
 const _fs = require('fs');
 const _os = require('os');
 const _path = require('path');
+const _zlib = require('zlib');
 const { spawn: _spawn, execFileSync: _execFileSync } = require('child_process');
 
 // ─── Shared helpers (multi-provider fallbacks) ───────────────────────────
@@ -174,32 +175,62 @@ function igRun(cmd, args, timeout = 120000, wantErr = false) {
 }
 
 let igFfmpegBin;
+const igFfmpegTried = [];
 function igFfmpeg() {
-  if (igFfmpegBin !== undefined) return igFfmpegBin;
+  if (igFfmpegBin) return igFfmpegBin;
+  igFfmpegTried.length = 0;
+  const exists = (b) => { try { return !!b && _fs.existsSync(b); } catch { return false; } };
   const tries = [
-    () => process.env.FFMPEG_PATH,
-    () => require('ffmpeg-static'),
-    () => 'ffmpeg',
-    () => '/usr/bin/ffmpeg',
-    () => '/usr/local/bin/ffmpeg'
+    ['env', () => process.env.FFMPEG_PATH],
+    ['stickerlite', () => { const b = require('../lib/stickerlite').ffmpegBin(); return b && b !== 'ffmpeg' ? b : null; }],
+    ['installer', () => require('@ffmpeg-installer/ffmpeg').path],
+    ['static', () => require('ffmpeg-static')],
+    ['which', () => _execFileSync('which', ['ffmpeg'], { encoding: 'utf8', stdio: 'pipe' }).trim()],
+    ['downloaded', () => _path.join(_os.tmpdir(), 'ffmpeg_ig_bin')],
+    ['usr/bin', () => '/usr/bin/ffmpeg'],
+    ['usr/local', () => '/usr/local/bin/ffmpeg']
   ];
-  for (const t of tries) {
+  for (const [name, fn] of tries) {
     try {
-      const b = t();
-      if (!b) continue;
-      _execFileSync(b, ['-version'], { stdio: 'pipe', timeout: 15000 });
-      return (igFfmpegBin = b);
-    } catch {}
+      const b = fn();
+      if (exists(b)) { try { _fs.chmodSync(b, 0o755); } catch {} return (igFfmpegBin = b); }
+      igFfmpegTried.push(`${name}:${b ? 'missing' : 'none'}`);
+    } catch (e) { igFfmpegTried.push(`${name}:${String(e.code || e.message).slice(0, 18)}`); }
   }
-  return (igFfmpegBin = null);
+  return null;
+}
+
+let igFfmpegFailedAt = 0;
+async function igEnsureFfmpeg() {
+  const found = igFfmpeg();
+  if (found) return found;
+  if (Date.now() - igFfmpegFailedAt < 600000) return null;
+  const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'x64' : null;
+  if (process.platform !== 'linux' || !arch) { igFfmpegFailedAt = Date.now(); return null; }
+  const dest = _path.join(_os.tmpdir(), 'ffmpeg_ig_bin');
+  try {
+    const res = await axios.get(`https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffmpeg-linux-${arch}.gz`, {
+      responseType: 'arraybuffer', timeout: 300000, maxContentLength: 200 * 1024 * 1024, maxBodyLength: 200 * 1024 * 1024
+    });
+    _fs.writeFileSync(dest, _zlib.gunzipSync(Buffer.from(res.data)));
+    _fs.chmodSync(dest, 0o755);
+    _execFileSync(dest, ['-version'], { stdio: 'pipe', timeout: 20000 });
+    igFfmpegBin = dest;
+    return dest;
+  } catch (e) {
+    igFfmpegFailedAt = Date.now();
+    igFfmpegTried.push(`download:${String(e.code || e.message).slice(0, 30)}`);
+    try { _fs.unlinkSync(dest); } catch {}
+    return null;
+  }
 }
 
 const igDebugLog = [];
 const igNote = (t) => { console.error(`[ig] ${t}`); igDebugLog.push(t); };
 
 async function igNormalize(file) {
-  const ff = igFfmpeg();
-  if (!ff) { igNote('ffmpeg NOT FOUND - sent the raw file'); return _fs.readFileSync(file); }
+  const ff = await igEnsureFfmpeg();
+  if (!ff) { igNote(`ffmpeg NOT FOUND (${igFfmpegTried.join(', ')}) - sent the raw file`); return _fs.readFileSync(file); }
   const out = file.replace(/\.[^.]+$/, '') + '_wa.mp4';
   try {
     const before = await igRun(ff, ['-hide_banner', '-i', file], 30000, true);
@@ -229,7 +260,7 @@ async function igViaYtDlp(clean) {
     .filter(Boolean).find(f => { try { return _fs.statSync(f).size > 20; } catch { return false; } });
   if (cookieFile) base.push('--cookies', cookieFile);
   if (process.env.YTDLP_PROXY) base.push('--proxy', process.env.YTDLP_PROXY);
-  const ffBin = igFfmpeg();
+  const ffBin = await igEnsureFfmpeg();
   if (ffBin && ffBin.includes('/')) base.push('--ffmpeg-location', ffBin);
   const run = (fmt, dir) => new Promise((resolve, reject) => {
     const child = _spawn(bin, [...base, '-f', fmt, '-o', _path.join(dir, '%(autonumber)s.%(ext)s'), clean], { stdio: ['ignore', 'ignore', 'pipe'] });

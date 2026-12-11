@@ -199,17 +199,20 @@ async function igNormalize(file) {
   if (!ff) { console.error('[ig] ffmpeg not found, sending the file as downloaded'); return _fs.readFileSync(file); }
   const out = file.replace(/\.[^.]+$/, '') + '_wa.mp4';
   try {
-    const info = await igRun(ff, ['-hide_banner', '-i', file], 30000, true);
-    const vOk = /Video: h264[^\n]*yuv420p/i.test(info);
-    const aOk = !/Audio:/i.test(info) || /Audio: aac/i.test(info);
-    const args = ['-y', '-v', 'error', '-i', file, '-map', '0:v:0', '-map', '0:a:0?'];
-    if (vOk && aOk) args.push('-c', 'copy');
-    else args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k');
-    args.push('-movflags', '+faststart', out);
-    await igRun(ff, args, 180000);
+    const before = await igRun(ff, ['-hide_banner', '-i', file], 30000, true);
+    console.error(`[ig] source: ${(before.match(/Video:[^\n]*/) || ['no video stream'])[0].slice(0, 110)} | ${(before.match(/Audio:[^\n]*/) || ['no audio'])[0].slice(0, 60)}`);
+    await igRun(ff, [
+      '-y', '-v', 'error', '-i', file, '-map', '0:v:0', '-map', '0:a:0?',
+      '-vf', "scale='min(720,iw)':-2",
+      '-c:v', 'libx264', '-profile:v', 'main', '-level', '4.0', '-preset', 'veryfast', '-crf', '27', '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac', '-b:a', '128k', '-ar', '44100',
+      '-movflags', '+faststart', out
+    ], 240000);
     const buf = _fs.readFileSync(out);
-    if (buf.length > 1024) return buf;
-    throw new Error('empty output');
+    if (buf.length < 1024) throw new Error('empty output');
+    const after = await igRun(ff, ['-hide_banner', '-i', out], 30000, true);
+    console.error(`[ig] converted: ${(after.match(/Video:[^\n]*/) || ['no video stream'])[0].slice(0, 110)} | ${buf.length} bytes`);
+    return buf;
   } catch (e) {
     console.error(`[ig] convert failed: ${e.message}`);
     return _fs.readFileSync(file);

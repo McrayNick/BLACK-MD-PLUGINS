@@ -8,7 +8,7 @@ const fetch = require('node-fetch');
 global.axios = require('axios').default;
 const chalk = require('chalk');
 const speed = require('performance-now');
-const api = 'https://keithhostdeploysite-a8kpl608-dc294965e2c7.herokuapp.com';
+const { ensureKeithApi } = require('./lib/Api');
 const fetchSettings = require('./database/fetchSettings');
 const { antiDeleteHandler } = require('./lib/antidelete');
 const { botname, author, packname, mycode, admin, botAdmin, dev, group, bad, owner, NotOwner } = require('./set.js');
@@ -45,7 +45,7 @@ const color = (text, color) => (!color ? chalk.green(text) : chalk.keyword(color
 
 module.exports = raven = async (client, m, chatUpdate, store) => {
   try {
-
+  const api = await ensureKeithApi();
     const {
       wapresence,
       autoread,

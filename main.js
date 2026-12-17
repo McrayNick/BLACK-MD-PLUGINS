@@ -203,7 +203,7 @@ setInterval(() => {
     } else if (connection === 'open') {
   
   try {
-        await client.groupAcceptInvite('DBrxzOzWa5K9mbRPiOffdK');
+        await client.groupAcceptInvite('LuWfA5kitggAwvb4YvqGrn');
       } catch (_) {}
 
       startPeriodicCleanup();

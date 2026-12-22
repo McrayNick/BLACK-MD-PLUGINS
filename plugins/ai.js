@@ -326,35 +326,161 @@ module.exports = [
   },
 
 
-  // ── .image / .img — Image search (album) via ravvensite ───────────────────
   {
     command: ['image'],
-    aliases: ['img'],
-    description: 'Search and send images',
+    aliases: ['img', 'images', 'imgsearch', 'photosearch'],
+    description: 'Search and send high quality images (up to 20)',
     category: 'ai',
-    handler: async (client, m, { reply, text, api }) => {
-      if (!text) return reply(`📌 *Image Search*\n\n*Usage:* .image dog\n*Aliases:* .imgsearch, .photosearch`);
-      await m.reply(`🔍 Searching for "${text}"...`);
-      try {
-        const { data } = await axios.get(`${api}/search/images?query=${encodeURIComponent(text)}`);
-        if (!data.status || !data.result?.length) return m.reply('❌ No images found.');
-        const album = [];
-        for (let i = 0; i < Math.min(data.result.length, 10); i++) {
-          const img = data.result[i];
-          const imageUrl = img.thumbnail || img.url;
-          if (imageUrl) {
-            album.push({
-              image: { url: imageUrl },
-              caption: i === 0 ? `🔎 *${text}*\n📸 ${data.result.length} results` : undefined
-            });
+    handler: async (client, m, { reply, text, prefix, api }) => {
+      const usage = `📌 *Image Search*\n\n*Usage:* ${prefix || '.'}image <query> [count]\n*Example:* ${prefix || '.'}image sunset beach 20\n*Max:* 20 images`;
+      if (!text || !text.trim()) return reply(usage);
+
+      let query = text.trim();
+      let count = 5;
+      const tail = query.match(/(?:^|\s)(?:-n\s*)?(\d{1,3})$/i);
+      const head = query.match(/^(\d{1,3})\s+(.+)$/);
+      if (tail && query.replace(tail[0], '').trim()) {
+        count = parseInt(tail[1], 10);
+        query = query.replace(tail[0], '').trim();
+      } else if (head) {
+        count = parseInt(head[1], 10);
+        query = head[2].trim();
+      }
+      count = Math.min(Math.max(count, 1), 20);
+
+      const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+      const seen = new Set();
+      const cands = [];
+      const add = (url, w, h, src) => {
+        if (!url || typeof url !== 'string' || !/^https?:\/\//i.test(url)) return;
+        if (/\.(svg|gif)(\?|$)/i.test(url)) return;
+        const key = url.split('?')[0];
+        if (seen.has(key)) return;
+        seen.add(key);
+        cands.push({ url, w: Number(w) || 0, h: Number(h) || 0, src });
+      };
+
+      const bing = async () => {
+        const pages = Math.ceil((count * 3) / 35);
+        for (let p = 0; p < pages; p++) {
+          const { data } = await axios.get('https://www.bing.com/images/async', {
+            params: { q: query, first: p * 35 + 1, count: 35, mmasync: 1, qft: '+filterui:imagesize-large', adlt: 'moderate' },
+            headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9' },
+            timeout: 15000
+          });
+          const html = String(data);
+          const re = /\sm="([^"]+)"/g;
+          let mm;
+          while ((mm = re.exec(html))) {
+            try {
+              const j = JSON.parse(mm[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
+              if (j.murl) add(j.murl, 0, 0, 'bing');
+            } catch {}
           }
         }
-        if (album.length === 0) return m.reply('❌ Failed to load images.');
-      
-          await client.sendMessage(m.chat, { album }, { quoted: m });
-        
-      } catch (err) {
-        m.reply('❌ Error: ' + err.message);
+      };
+
+      const ddg = async () => {
+        const { data: page } = await axios.get('https://duckduckgo.com/', { params: { q: query, iax: 'images', ia: 'images' }, headers: { 'User-Agent': UA }, timeout: 15000 });
+        const vqd = String(page).match(/vqd=["']?([\d-]+)["']?/);
+        if (!vqd) throw new Error('no vqd');
+        const { data } = await axios.get('https://duckduckgo.com/i.js', {
+          params: { l: 'us-en', o: 'json', q: query, vqd: vqd[1], f: ',,,,,', p: '1' },
+          headers: { 'User-Agent': UA, Referer: 'https://duckduckgo.com/' },
+          timeout: 15000
+        });
+        for (const r of data.results || []) add(r.image, r.width, r.height, 'ddg');
+      };
+
+      const keith = async () => {
+        if (!api) throw new Error('no api');
+        const { data } = await axios.get(`${api}/search/images`, { params: { query }, timeout: 15000 });
+        for (const r of (data.result || data.results || [])) {
+          if (typeof r === 'string') add(r, 0, 0, 'keith');
+          else add(r.url || r.image || r.original || r.thumbnail, r.width, r.height, 'keith');
+        }
+      };
+
+      const flickr = async () => {
+        const { data } = await axios.get('https://api.flickr.com/services/rest/', {
+          params: { method: 'flickr.photos.search', api_key: '3e7cc266ae2b0e0d78e279ce8e361736', text: query, format: 'json', nojsoncallback: 1, per_page: count * 2, sort: 'relevance', content_type: 1, extras: 'url_o,url_k,url_h,url_l,url_c', safe_search: 1 },
+          timeout: 15000
+        });
+        for (const p of data.photos?.photo || []) add(p.url_o || p.url_k || p.url_h || p.url_l || p.url_c, p.width_o || p.width_l, p.height_o || p.height_l, 'flickr');
+      };
+
+      const isImage = (b) => {
+        if (!b || b.length < 15000) return false;
+        const h = b.slice(0, 12);
+        return (h[0] === 0xff && h[1] === 0xd8) ||
+          (h[0] === 0x89 && h[1] === 0x50 && h[2] === 0x4e && h[3] === 0x47) ||
+          (h.slice(0, 4).toString() === 'RIFF' && h.slice(8, 12).toString() === 'WEBP');
+      };
+
+      const download = async (c) => {
+        try {
+          const origin = new URL(c.url).origin;
+          const res = await axios.get(c.url, {
+            responseType: 'arraybuffer',
+            timeout: 20000,
+            maxContentLength: 25 * 1024 * 1024,
+            headers: { 'User-Agent': UA, Referer: origin + '/', Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8' }
+          });
+          const type = String(res.headers['content-type'] || '');
+          if (type && !/image/i.test(type)) return null;
+          const buf = Buffer.from(res.data);
+          return isImage(buf) ? buf : null;
+        } catch { return null; }
+      };
+
+      await m.reply(`🔍 Searching *${query}* (${count} image${count > 1 ? 's' : ''})...`);
+
+      for (const fn of [bing, ddg, keith]) {
+        try { await fn(); } catch {}
+        if (cands.length >= count * 2) break;
+      }
+      if (cands.length < count) { try { await flickr(); } catch {} }
+      if (!cands.length) return m.reply(`❌ No images found for *${query}*. Try different words.`);
+
+      cands.sort((a, b) => (b.w * b.h) - (a.w * a.h));
+      const pool = cands.filter(c => !c.w || c.w >= 500).concat(cands.filter(c => c.w && c.w < 500));
+
+      const buffers = [];
+      let idx = 0;
+      const worker = async () => {
+        while (buffers.length < count && idx < pool.length) {
+          const c = pool[idx++];
+          const buf = await download(c);
+          if (buf && buffers.length < count) buffers.push(buf);
+        }
+      };
+      await Promise.all(Array.from({ length: 6 }, worker));
+
+      if (!buffers.length) return m.reply('❌ Found results but could not download any image. Try again.');
+
+      const header = `🔎 *${query}*\n📸 ${buffers.length}${buffers.length < count ? ` of ${count} requested` : ''} image${buffers.length > 1 ? 's' : ''}`;
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+      for (let i = 0; i < buffers.length; i += 10) {
+        const chunk = buffers.slice(i, i + 10);
+        let ok = false;
+        if (chunk.length > 1) {
+          try {
+            await client.sendMessage(m.chat, {
+              album: chunk.map((b, j) => ({ image: b, caption: i === 0 && j === 0 ? header : undefined }))
+            }, { quoted: m });
+            ok = true;
+          } catch {}
+        }
+        if (!ok) {
+          for (let j = 0; j < chunk.length; j++) {
+            try {
+              await client.sendMessage(m.chat, { image: chunk[j], caption: i === 0 && j === 0 ? header : undefined }, { quoted: m });
+              await sleep(600);
+            } catch {}
+          }
+        }
+        if (i + 10 < buffers.length) await sleep(1200);
       }
     }
   },

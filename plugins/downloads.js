@@ -496,6 +496,72 @@ async function rapidApiLink(videoId) {
   throw new Error('rapidapi: still processing');
 }
 
+async function igAudioFromVideo(videoBuffer) {
+  const ff = await igEnsureFfmpeg();
+  if (!ff) throw new Error(`ffmpeg not available (${igFfmpegTried.join(', ')})`);
+  const dir = _fs.mkdtempSync(_path.join(_os.tmpdir(), 'yta-'));
+  try {
+    const input = _path.join(dir, 'in.mp4');
+    _fs.writeFileSync(input, videoBuffer);
+    const mp3 = _path.join(dir, 'out.mp3');
+    try {
+      await igRun(ff, ['-y', '-v', 'error', '-i', input, '-vn', '-c:a', 'libmp3lame', '-b:a', '128k', mp3], 120000);
+      const buffer = _fs.readFileSync(mp3);
+      if (buffer.length > 20 * 1024) return { buffer, mimetype: 'audio/mpeg', ext: 'mp3' };
+    } catch {}
+    const m4a = _path.join(dir, 'out.m4a');
+    await igRun(ff, ['-y', '-v', 'error', '-i', input, '-vn', '-c:a', 'aac', '-b:a', '128k', m4a], 120000);
+    const buffer = _fs.readFileSync(m4a);
+    if (buffer.length < 20 * 1024) throw new Error('audio extraction produced an empty file');
+    return { buffer, mimetype: 'audio/mp4', ext: 'm4a' };
+  } finally {
+    try { _fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+}
+
+function coverYtId(u) {
+  const t = String(u || '');
+  return (t.match(/(?:youtu\.be\/|[?&]v=|\/shorts\/|\/embed\/)([A-Za-z0-9_-]{11})/) || [])[1] || null;
+}
+
+async function fetchCover(videoId) {
+  if (!videoId) return null;
+  for (const q of ['maxresdefault', 'hqdefault']) {
+    try {
+      const res = await axios.get(`https://i.ytimg.com/vi/${videoId}/${q}.jpg`, { responseType: 'arraybuffer', timeout: 15000 });
+      const buf = Buffer.from(res.data);
+      if (buf.length > 5000 && buf[0] === 0xFF && buf[1] === 0xD8) return buf;
+    } catch {}
+  }
+  return null;
+}
+
+async function embedCover(song, cover, title, artist) {
+  const ff = igFfmpeg();
+  if (!ff || !cover || song.ext !== 'mp3') return song;
+  const dir = _fs.mkdtempSync(_path.join(_os.tmpdir(), 'cover-'));
+  try {
+    const inMp3 = _path.join(dir, 'in.mp3');
+    const raw = _path.join(dir, 'cover_raw.jpg');
+    const sq = _path.join(dir, 'cover.jpg');
+    const out = _path.join(dir, 'out.mp3');
+    _fs.writeFileSync(inMp3, song.buffer);
+    _fs.writeFileSync(raw, cover);
+    await igRun(ff, ['-y', '-v', 'error', '-i', raw, '-vf', "crop='min(iw,ih)':'min(iw,ih)',scale=500:500", '-frames:v', '1', sq], 30000);
+    const meta = ['-metadata', `title=${String(title || '').slice(0, 120)}`];
+    if (artist) meta.push('-metadata', `artist=${String(artist).slice(0, 80)}`);
+    await igRun(ff, ['-y', '-v', 'error', '-i', inMp3, '-i', sq, '-map', '0:a', '-map', '1:v', '-c', 'copy', '-id3v2_version', '3',
+      '-metadata:s:v', 'title=Album cover', '-metadata:s:v', 'comment=Cover (front)', ...meta, out], 60000);
+    const buffer = _fs.readFileSync(out);
+    return buffer.length > song.buffer.length ? { ...song, buffer } : song;
+  } catch (e) {
+    console.error(`[cover] embed failed: ${e.message}`);
+    return song;
+  } finally {
+    try { _fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+}
+
 // Returns { buffer, mimetype, ext, title, source } or null (reasons in fetchYtAudio.lastErrors)
 async function fetchYtAudio(videoUrl, api) {
   const enc = encodeURIComponent(videoUrl);
@@ -517,6 +583,11 @@ async function fetchYtAudio(videoUrl, api) {
 
   if (videoId) add('yt-dlp', async () => ({ buffer: await runYtDlp(await ensureYtDlp(), `https://www.youtube.com/watch?v=${videoId}`) }));
   if (videoId && process.env.RAPIDAPI_KEY) add('rapidapi', () => rapidApiLink(videoId));
+  if (videoId) add('ytmp3', async () => {
+    const d = await ytmp3(videoId, 'mp3');
+    if (!d?.result_url) throw new Error('no audio link in reply');
+    return { url: d.result_url, title: d.title || null };
+  });
   if (api) add('api/audio', viaApi(`${api}/download/audio?url=${enc}`, 90000));
   add('xcasper', viaApi(`https://apis.xcasper.space/api/downloader/ytmp3?url=${enc}`, 90000));
   add('gifted', viaApi(`https://mcow.giftedtechnexus.workers.dev/api/yta?url=${enc}`));
@@ -556,7 +627,17 @@ async function fetchYtAudio(videoUrl, api) {
       throw e;
     }
   });
-  try { return await Promise.any(attempts); } catch { return null; }
+  try { return await Promise.any(attempts); } catch {}
+  try {
+    const vid = await fetchYtVideo(videoUrl, api);
+    if (!vid) throw new Error(`no video either (${(fetchYtVideo.lastErrors || []).length} sources failed)`);
+    const out = await igAudioFromVideo(vid.buffer);
+    return { ...out, title: vid.title || null, source: 'video-to-audio' };
+  } catch (e) {
+    console.error(`[yta] video-to-audio failed: ${e?.message}`);
+    fetchYtAudio.lastErrors.push(`video-to-audio: ${String(e?.message || 'error').slice(0, 95)}`);
+  }
+  return null;
 }
 
 // ─── YouTube video (multi-source, verified) ──────────────────────────────
@@ -726,8 +807,11 @@ module.exports = [
         }
 
         let fileName = `${videoTitle}`.replace(/[^\w\s.-]/gi, '') + '.' + song.ext;
-        await client.sendMessage(m.chat, { audio: song.buffer, mimetype: song.mimetype, fileName }, { quoted: m });
-        await client.sendMessage(m.chat, { document: song.buffer, mimetype: song.mimetype, fileName }, { quoted: m });
+        const cover = await fetchCover(coverYtId(videoUrl));
+        if (cover) await client.sendMessage(m.chat, { image: cover, caption: `🎵 *${videoTitle}*` }, { quoted: m });
+        const out = await embedCover(song, cover, videoTitle);
+        await client.sendMessage(m.chat, { audio: out.buffer, mimetype: out.mimetype, fileName }, { quoted: m });
+        await client.sendMessage(m.chat, { document: out.buffer, mimetype: out.mimetype, fileName }, { quoted: m });
         await client.sendMessage(m.chat, { text: `✅ Succesfully Downloaded *${videoTitle}*`, edit: msg.key });
       } catch (err) {
         m.reply('❌ Error downloading audio.');
@@ -935,8 +1019,11 @@ module.exports = [
         }
 
         const outName = safeTitle + '.' + song.ext;
-        await client.sendMessage(m.chat, { audio: song.buffer, mimetype: song.mimetype, fileName: outName }, { quoted: m });
-        await client.sendMessage(m.chat, { document: song.buffer, mimetype: song.mimetype, fileName: outName }, { quoted: m });
+        const cover = await fetchCover(coverYtId(videoUrl));
+        if (cover) await client.sendMessage(m.chat, { image: cover, caption: `🎵 *${safeTitle}*\n⏱️ ${video.timestamp || '—'} | 🎤 ${video.author?.name || video.channel || 'YouTube'}` }, { quoted: m });
+        const out = await embedCover(song, cover, safeTitle, video.author?.name || video.channel);
+        await client.sendMessage(m.chat, { audio: out.buffer, mimetype: out.mimetype, fileName: outName }, { quoted: m });
+        await client.sendMessage(m.chat, { document: out.buffer, mimetype: out.mimetype, fileName: outName }, { quoted: m });
         await client.sendMessage(m.chat, { text: `✅ Succesfully Downloaded! *${safeTitle}*`, edit: msg.key });
       } catch (err) {
         m.reply('❌ Failed to download. Try a different name or Spotify link.');

@@ -335,6 +335,7 @@ module.exports = [
       const usage = `📌 *Image Search*\n\n*Usage:* ${prefix || '.'}image <query> [count]\n*Example:* ${prefix || '.'}image sunset beach 20\n*Max:* 20 images`;
       if (!text || !text.trim()) return reply(usage);
 
+      try {
       let query = text.trim();
       let count = 5;
       const tail = query.match(/(?:^|\s)(?:-n\s*)?(\d{1,3})$/i);
@@ -358,6 +359,21 @@ module.exports = [
         if (seen.has(key)) return;
         seen.add(key);
         cands.push({ url, w: Number(w) || 0, h: Number(h) || 0, src });
+      };
+
+      const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+      const stats = { bing: 0, ddg: 0, keith: 0, yandex: 0, flickr: 0 };
+      const errs = [];
+
+      const yandex = async () => {
+        const { data } = await axios.get('https://yandex.com/images/search', {
+          params: { text: query, itype: 'jpg' },
+          headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9' },
+          timeout: 15000
+        });
+        String(data).split('&quot;img_href&quot;:&quot;').slice(1).map(c => c.split('&quot;')[0]).forEach(u => {
+          if (/\.(?:jpg|jpeg|png|webp)/i.test(u)) add(u, 0, 0, 'yandex');
+        });
       };
 
       const bing = async () => {
@@ -417,7 +433,8 @@ module.exports = [
           (h.slice(0, 4).toString() === 'RIFF' && h.slice(8, 12).toString() === 'WEBP');
       };
 
-      const download = async (c) => {
+      const download = (c) => withTimeout(downloadRaw(c), 25000).catch(() => null);
+      const downloadRaw = async (c) => {
         try {
           const origin = new URL(c.url).origin;
           const res = await axios.get(c.url, {
@@ -435,12 +452,14 @@ module.exports = [
 
       await m.reply(`🔍 Searching *${query}* (${count} image${count > 1 ? 's' : ''})...`);
 
-      for (const fn of [bing, ddg, keith]) {
-        try { await fn(); } catch {}
-        if (cands.length >= count * 2) break;
+      const sources = { bing, ddg, yandex, keith, flickr };
+      for (const [name, fn] of Object.entries(sources)) {
+        if (name === 'flickr' ? cands.length >= count : cands.length >= count * 2) continue;
+        const before = cands.length;
+        try { await withTimeout(fn(), 40000); } catch (e) { errs.push(`${name}: ${e.message}`); }
+        stats[name] = cands.length - before;
       }
-      if (cands.length < count) { try { await flickr(); } catch {} }
-      if (!cands.length) return m.reply(`❌ No images found for *${query}*. Try different words.`);
+      if (!cands.length) return m.reply(`❌ No images found for *${query}*.\n\n_${errs.join(' | ') || 'no results from any source'}_`);
 
       cands.sort((a, b) => (b.w * b.h) - (a.w * a.h));
       const pool = cands.filter(c => !c.w || c.w >= 500).concat(cands.filter(c => c.w && c.w < 500));
@@ -454,9 +473,9 @@ module.exports = [
           if (buf && buffers.length < count) buffers.push(buf);
         }
       };
-      await Promise.all(Array.from({ length: 6 }, worker));
+      await withTimeout(Promise.all(Array.from({ length: 6 }, worker)), 90000).catch(() => {});
 
-      if (!buffers.length) return m.reply('❌ Found results but could not download any image. Try again.');
+      if (!buffers.length) return m.reply(`❌ Found ${cands.length} links but could not download any image.\n\n_${Object.entries(stats).map(([k, v]) => `${k}:${v}`).join(' ')}_`);
 
       const header = `🔎 *${query}*\n📸 ${buffers.length}${buffers.length < count ? ` of ${count} requested` : ''} image${buffers.length > 1 ? 's' : ''}`;
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -464,23 +483,30 @@ module.exports = [
       for (let i = 0; i < buffers.length; i += 10) {
         const chunk = buffers.slice(i, i + 10);
         let ok = false;
+        let sendErr = '';
         if (chunk.length > 1) {
           try {
             await client.sendMessage(m.chat, {
               album: chunk.map((b, j) => ({ image: b, caption: i === 0 && j === 0 ? header : undefined }))
             }, { quoted: m });
             ok = true;
-          } catch {}
+          } catch (e) { sendErr = e.message; }
         }
         if (!ok) {
+          let sent = 0;
           for (let j = 0; j < chunk.length; j++) {
             try {
               await client.sendMessage(m.chat, { image: chunk[j], caption: i === 0 && j === 0 ? header : undefined }, { quoted: m });
+              sent++;
               await sleep(600);
-            } catch {}
+            } catch (e) { sendErr = e.message; }
           }
+          if (!sent) return m.reply(`❌ Downloaded ${buffers.length} images but sending failed: ${sendErr}`);
         }
         if (i + 10 < buffers.length) await sleep(1200);
+      }
+      } catch (e) {
+        m.reply('❌ Image search error: ' + e.message);
       }
     }
   },

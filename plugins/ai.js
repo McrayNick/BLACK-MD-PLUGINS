@@ -337,7 +337,7 @@ module.exports = [
 
       try {
       let query = text.trim();
-      let count = 5;
+      let count = 10;
       const tail = query.match(/(?:^|\s)(?:-n\s*)?(\d{1,3})$/i);
       const head = query.match(/^(\d{1,3})\s+(.+)$/);
       if (tail && query.replace(tail[0], '').trim()) {

@@ -349,6 +349,7 @@ module.exports = [
       }
       count = Math.min(Math.max(count, 1), 20);
 
+      const axios = require('axios');
       const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
       const seen = new Set();
       const cands = [];
@@ -433,13 +434,13 @@ module.exports = [
           (h.slice(0, 4).toString() === 'RIFF' && h.slice(8, 12).toString() === 'WEBP');
       };
 
-      const download = (c) => withTimeout(downloadRaw(c), 25000).catch(() => null);
+      const download = (c) => withTimeout(downloadRaw(c), 15000).catch(() => null);
       const downloadRaw = async (c) => {
         try {
           const origin = new URL(c.url).origin;
           const res = await axios.get(c.url, {
             responseType: 'arraybuffer',
-            timeout: 20000,
+            timeout: 12000,
             maxContentLength: 25 * 1024 * 1024,
             headers: { 'User-Agent': UA, Referer: origin + '/', Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8' }
           });
@@ -452,12 +453,14 @@ module.exports = [
 
       await m.reply(`🔍 Searching *${query}* (${count} image${count > 1 ? 's' : ''})...`);
 
-      const sources = { bing, ddg, yandex, keith, flickr };
-      for (const [name, fn] of Object.entries(sources)) {
-        if (name === 'flickr' ? cands.length >= count : cands.length >= count * 2) continue;
+      const sources = { bing, ddg, yandex, keith };
+      await Promise.all(Object.entries(sources).map(async ([name, fn]) => {
         const before = cands.length;
-        try { await withTimeout(fn(), 40000); } catch (e) { errs.push(`${name}: ${e.message}`); }
+        try { await withTimeout(fn(), 15000); } catch (e) { errs.push(`${name}: ${e.message}`); }
         stats[name] = cands.length - before;
+      }));
+      if (cands.length < count) {
+        try { await withTimeout(flickr(), 12000); } catch (e) { errs.push(`flickr: ${e.message}`); }
       }
       if (!cands.length) return m.reply(`❌ No images found for *${query}*.\n\n_${errs.join(' | ') || 'no results from any source'}_`);
 
@@ -473,7 +476,7 @@ module.exports = [
           if (buf && buffers.length < count) buffers.push(buf);
         }
       };
-      await withTimeout(Promise.all(Array.from({ length: 6 }, worker)), 90000).catch(() => {});
+      await withTimeout(Promise.all(Array.from({ length: 8 }, worker)), 60000).catch(() => {});
 
       if (!buffers.length) return m.reply(`❌ Found ${cands.length} links but could not download any image.\n\n_${Object.entries(stats).map(([k, v]) => `${k}:${v}`).join(' ')}_`);
 

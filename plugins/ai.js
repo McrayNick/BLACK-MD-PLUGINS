@@ -482,32 +482,24 @@ module.exports = [
 
       const header = `🔎 *${query}*\n📸 ${buffers.length}${buffers.length < count ? ` of ${count} requested` : ''} image${buffers.length > 1 ? 's' : ''}`;
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      await m.reply(`📥 Got ${buffers.length} image${buffers.length > 1 ? 's' : ''}, sending...`);
 
-      for (let i = 0; i < buffers.length; i += 10) {
-        const chunk = buffers.slice(i, i + 10);
-        let ok = false;
-        let sendErr = '';
-        if (chunk.length > 1) {
-          try {
-            await client.sendMessage(m.chat, {
-              album: chunk.map((b, j) => ({ image: b, caption: i === 0 && j === 0 ? header : undefined }))
-            }, { quoted: m });
-            ok = true;
-          } catch (e) { sendErr = e.message; }
+      let sent = 0;
+      let sendErr = '';
+      for (let i = 0; i < buffers.length; i++) {
+        try {
+          await withTimeout(client.sendMessage(m.chat, {
+            image: buffers[i],
+            caption: i === 0 ? header : '',
+            groupingKey: `album_${m.key?.id || Date.now()}_${Math.floor(i / 10)}`
+          }, { quoted: m }), 45000);
+          sent++;
+        } catch (e) {
+          sendErr = e.message;
         }
-        if (!ok) {
-          let sent = 0;
-          for (let j = 0; j < chunk.length; j++) {
-            try {
-              await client.sendMessage(m.chat, { image: chunk[j], caption: i === 0 && j === 0 ? header : undefined }, { quoted: m });
-              sent++;
-              await sleep(600);
-            } catch (e) { sendErr = e.message; }
-          }
-          if (!sent) return m.reply(`❌ Downloaded ${buffers.length} images but sending failed: ${sendErr}`);
-        }
-        if (i + 10 < buffers.length) await sleep(1200);
+        await sleep(400);
       }
+      if (!sent) return m.reply(`❌ Downloaded ${buffers.length} images but sending failed: ${sendErr}`);
       } catch (e) {
         m.reply('❌ Image search error: ' + e.message);
       }

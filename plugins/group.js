@@ -123,11 +123,26 @@ module.exports = [
     aliases: ['leavegc'],
     description: 'Make bot leave the group',
     category: 'group',
-    handler: async (client, m, { Owner, NotOwner, participants }) => {
+    handler: async (client, m, { Owner, NotOwner }) => {
       if (!Owner) return m.reply(NotOwner);
       if (!m.isGroup) return m.reply('This command is meant for groups');
-      await client.sendMessage(m.chat, { text: '𝗚𝗼𝗼𝗱𝗯𝘆𝗲 𝗲𝘃𝗲𝗿𝘆𝗼𝗻𝗲👋. BLACK-MD 𝗶𝘀 𝗟𝗲𝗮𝘃𝗶𝗻𝗴 𝘁𝗵𝗲 𝗚𝗿𝗼𝘂𝗽 𝗻𝗼𝘄...', mentions: participants.map(a => a.id) }, { quoted: m });
-      await client.groupLeave(m.chat);
+      const text = '𝗚𝗼𝗼𝗱𝗯𝘆𝗲 𝗲𝘃𝗲𝗿𝘆𝗼𝗻𝗲👋. BLACK-MD 𝗶𝘀 𝗟𝗲𝗮𝘃𝗶𝗻𝗴 𝘁𝗵𝗲 𝗚𝗿𝗼𝘂𝗽 𝗻𝗼𝘄...';
+      let mentions = [];
+      try {
+        const meta = await client.groupMetadata(m.chat);
+        mentions = (meta.participants || []).map(a => a.id).filter(id => typeof id === 'string' && id);
+      } catch {}
+      try {
+        await client.sendMessage(m.chat, { text, mentions }, { quoted: m });
+      } catch {
+        try { await client.sendMessage(m.chat, { text }); } catch {}
+      }
+      await new Promise(r => setTimeout(r, 1000));
+      try {
+        await client.groupLeave(m.chat);
+      } catch (e) {
+        m.reply('❌ Could not leave the group: ' + e.message);
+      }
     }
   },
 

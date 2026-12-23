@@ -2,7 +2,7 @@
 
 const axios = global.axios || require('axios');
 const fetch = require('node-fetch');
-const { uploadToUguu, uploadToImgBB } = require('../lib/uploads');
+const { uploadToUguu, uploadToImgBB, uploadMedia } = require('../lib/uploads');
 
 const gptSessions = new Map();
 const geminiSessions = new Map();
@@ -214,33 +214,46 @@ module.exports = [
     if (!text) return reply('❌ Provide a question about the image!\nExample: *.vision2 what is in this image?*');
     const mime = m.quoted.mimetype || '';
     if (!/image/.test(mime)) return reply('❌ Only image messages are supported.');
+    const fs = require('fs');
+    let filePath;
     try {
       await client.sendMessage(m.chat, { react: { text: '🤖', key: m.key } });
       await reply('🔍 Analyzing your image...');
 
-      const filePath = await client.downloadAndSaveMediaMessage(m.quoted);
+      filePath = await client.downloadAndSaveMediaMessage(m.quoted);
       if (!filePath) return reply('❌ Failed to download image.');
 
-      const imageUrl = await uploadToUguu(filePath);
-      try { require('fs').unlinkSync(filePath); } catch (_) {}
-
-      let answer = await askProxy(
+      const buffer = fs.readFileSync(filePath);
+      const dataUrl = `data:${/png/.test(mime) ? 'image/png' : 'image/jpeg'};base64,${buffer.toString('base64')}`;
+      const ask = (url) => askProxy(
         client,
-        [{ role: 'user', content: [{ type: 'text', text }, { type: 'image_url', image_url: { url: imageUrl } }] }],
+        [{ role: 'user', content: [{ type: 'text', text }, { type: 'image_url', image_url: { url } }] }],
         VISION_MODEL
       );
+
+      let answer = buffer.length < 2.8 * 1024 * 1024 ? await ask(dataUrl) : null;
+      let imageUrl = null;
+      let uploadError = '';
       if (!answer) {
-        const res = await fetch(
-          `https://api.bk9.dev/ai/vision?q=${encodeURIComponent(text)}&image_url=${encodeURIComponent(imageUrl)}&model=meta-llama/llama-4-scout-17b-16e-instruct`
-        );
-        const data = await res.json();
-        if (!data?.status || !data?.BK9) return reply('❌ No response from Vision AI. Try again.');
-        answer = data.BK9;
+        try { imageUrl = await uploadMedia(filePath); } catch (e) { uploadError = e.message; }
+        if (imageUrl) answer = await ask(imageUrl);
       }
+      if (!answer && imageUrl) {
+        try {
+          const res = await fetch(
+            `https://api.bk9.dev/ai/vision?q=${encodeURIComponent(text)}&image_url=${encodeURIComponent(imageUrl)}&model=meta-llama/llama-4-scout-17b-16e-instruct`
+          );
+          const data = await res.json();
+          if (data?.status && data?.BK9) answer = data.BK9;
+        } catch (_) {}
+      }
+      if (!answer) return reply(`❌ No response from Vision AI.${uploadError ? `\n_${uploadError}_` : ''}`);
 
       await reply(`🤖 *Vision Analysis*\n\n${answer}`);
     } catch (err) {
-      reply('❌ Failed to analyze image.');
+      reply('❌ Failed to analyze image: ' + err.message);
+    } finally {
+      try { if (filePath) fs.unlinkSync(filePath); } catch (_) {}
     }
   }
 },
@@ -260,7 +273,7 @@ module.exports = [
         let filePath = await client.downloadAndSaveMediaMessage(m.quoted);
         if (!filePath) return m.reply('❌ Failed to download image');
 
-        let imageUrl = await uploadToUguu(filePath);
+        let imageUrl = await uploadMedia(filePath);
         await client.sendMessage(m.chat, { react: { text: '🤖', key: m.key } });
         await m.reply('A moment analyzing your image...');
 
@@ -660,7 +673,13 @@ module.exports = [
       const history = getHistory(wormgptSessions, jid);
       const prompt = buildPrompt(history, text);
       const combined = `${sys}\n\n${prompt}\n\nWormGPT:`;
-      const result = await askUncensored(combined);
+      let result;
+      try {
+        result = await askUncensored(combined);
+      } catch (e) {
+        result = await askProxy(client, [{ role: 'system', content: sys }, ...chatMessages(history, text)], CHAT_MODEL);
+        if (!result) throw e;
+      }
       pushHistory(wormgptSessions, jid, 'user', text);
       pushHistory(wormgptSessions, jid, 'assistant', result);
       

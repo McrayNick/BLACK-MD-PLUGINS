@@ -9,6 +9,7 @@ const {
   fetchLatestWaWebVersion,
   downloadContentFromMessage,
   jidNormalizedUser,
+  Browsers,
   getContentType,
 } = require("@whiskeysockets/baileys");
 
@@ -156,7 +157,7 @@ try {
     version,
     logger: pino({ level: "silent" }),
     printQRInTerminal: false,
-    browser: ["BLACK-MD", "Safari", "5.1.7"],
+    browser: Browsers.android('Chrome'),
     auth: state,
     syncFullHistory: false,
   });

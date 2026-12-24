@@ -50,7 +50,7 @@ async function sendViewOnce(client, m, jid, quotedMessage, label) {
 // ── view-once by EMOJI reply or EMOJI reaction (works on its own, no dispatcher needed) ──
 const VO_EMOJIS = new Set(['😂', '😍', '🌚', '🌝', '😊', '😉', '🙄', '☑️', '💯', '😅', '🫠', '🙂', '🥰', '😘', '🤩', '😙', '🤢', '🤔', '🫣'].map(e => e.replace(/️/g, '')));
 const normEmoji = (s) => String(s || '').replace(/️/g, '').trim();
-const VO_CACHE = new Map();                                   // message id -> view-once content seen arriving
+const VO_CACHE = global.__bmVOCache = global.__bmVOCache || new Map();   // shared with main.js, survives plugin reloads                              // message id -> view-once content seenconst VO_CACHE = global.__bmVOCache = global.__bmVOCache || new Map();   // shared with main.js, survives plugin reloads arriving
 const VO_DONE = global.__bmVODone = global.__bmVODone || new Set();   // trigger ids already handled (shared with .vv2)
 const VO_PENDING = global.__bmVOPending = global.__bmVOPending || new Set();   // view-once ids WhatsApp did not deliver to this device
 const pickViewOnce = (m) => {

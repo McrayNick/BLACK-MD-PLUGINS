@@ -264,6 +264,20 @@ setInterval(() => {
         ? mek.message.ephemeralMessage.message
         : mek.message;
 
+      // remember every view-once media as it arrives (same idea as Tesla), so .vv can open it later
+      {
+        const c = mek.message;
+        const isVO = c && (c.viewOnceMessage || c.viewOnceMessageV2 || c.viewOnceMessageV2Extension ||
+          ['imageMessage', 'videoMessage', 'audioMessage'].some((k) => c[k] && c[k].viewOnce === true));
+        if (isVO && mek.key && mek.key.id) {
+          const cache = global.__bmVOCache = global.__bmVOCache || new Map();
+          cache.set(mek.key.id, { message: c });
+          if (global.__bmVOPending) global.__bmVOPending.delete(mek.key.id);
+          if (cache.size > 300) cache.delete(cache.keys().next().value);
+          if (process.env.VO_DEBUG) console.log('[vo] saved', mek.key.id);
+        }
+      }
+
       const isStatus = mek.key.remoteJid === "status@broadcast";
       const lagSec = Math.round(Date.now() / 1000 - Number(mek.messageTimestamp || 0));
       if (lagSec > 5) console.log(`[lag] ${isStatus ? 'status' : 'msg'} arrived ${lagSec}s after it was sent`);
